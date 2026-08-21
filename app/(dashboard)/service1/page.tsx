@@ -3,9 +3,12 @@
 import { motion, Variants } from "framer-motion";
 import { Cpu } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { calculateSolarBenefits } from "@/lib/solarCalculations";
+import {
+  calculateSolarBenefits,
+  type SolarCalculationResult,
+} from "@/lib/solarCalculations";
 import { useEffect, useState } from "react";
-import { getFeasibilityScore, getInvestmentLabel } from "@/lib/feasibilityScores";
+import { getInvestmentLabel } from "@/lib/feasibilityScores";
 
 const TARIFF_PER_KWH = 8;
 const OFFSET_FACTOR = 0.8; // realistic 80% offset
@@ -60,19 +63,90 @@ function MetricCard({
   );
 }
 
+function FactorCard({
+  label,
+  value,
+  score,
+  detail,
+}: {
+  label: string;
+  value: string;
+  score: number;
+  detail: string;
+}) {
+  return (
+    <div className="rounded-xl border border-[#2A3737] bg-[#0A0F0F]/75 p-4">
+      <p className="text-xs uppercase tracking-wider text-[#F3F4F4]/50">
+        {label}
+      </p>
+      <p className="mt-1 text-lg font-semibold text-[#F3F4F4]">{value}</p>
+      <div className="mt-3 h-2 rounded-full bg-[#1D546D]/40">
+        <div
+          className="h-2 rounded-full bg-[#7EE081]"
+          style={{ width: `${Math.min(Math.max(score, 0), 100)}%` }}
+        />
+      </div>
+      <p className="mt-2 text-xs text-[#F3F4F4]/50">
+        Score {score.toFixed(1)} / 100 - {detail}
+      </p>
+    </div>
+  );
+}
+
 type Service1StoredData = {
   hasCalculated?: boolean;
   location?: string;
   monthlyBill?: number | "";
-  results?: {
-    systemSizeKW: number;
-    numberOfPanels: number;
-    installationCost: number;
-    annualSavings: number;
-    paybackYears: number;
-    lifetimeProfit: number;
-    feasibilityScore: number;
-  } | null;
+  results?: SolarCalculationResult | null;
+  feasibilityData?: SolarFeasibilityData | null;
+};
+
+type SolarFeasibilityData = {
+  location: {
+    name: string;
+    city: string;
+    state: string;
+    latitude: number;
+    longitude: number;
+    source: string;
+  };
+  annualGHI: number;
+  annualTemperature: number;
+  monsoonGHI: number;
+  monsoonRatio: number;
+  monsoonPrecipitation: number;
+  precipitation: Record<string, number>;
+  environmentalScore: number;
+  feasibilityScore: number;
+  solarProductionPerKWDay: number;
+  performanceRatio: number;
+  factors: {
+    ghi: {
+      raw: number;
+      normalized: number;
+      weight: number;
+      contribution: number;
+    };
+    temperature: {
+      raw: number;
+      normalized: number;
+      weight: number;
+      contribution: number;
+    };
+    monsoonStability: {
+      raw: number;
+      monsoonRatio: number;
+      monsoonGHI: number;
+      monsoonPrecipitation: number;
+      ghiRetentionScore: number;
+      variabilityScore: number;
+      precipitationScore: number;
+      coefficientOfVariation: number;
+      normalized: number;
+      weight: number;
+      contribution: number;
+    };
+  };
 };
 
 function getStoredService1Data(): Service1StoredData {
@@ -102,28 +176,19 @@ export default function Service1Page() {
   const [location, setLocation] = useState("");
   const [monthlyBill, setMonthlyBill] = useState<number | "">("");
   const [error, setError] = useState("");
-  const [results, setResults] = useState<null | {
-  systemSizeKW: number;
-  numberOfPanels: number;
-  installationCost: number;
-  annualSavings: number;
-  paybackYears: number;
-  lifetimeProfit: number;
-  feasibilityScore: number;
-}>(null);
+  const [results, setResults] = useState<SolarCalculationResult | null>(null);
+  const [feasibilityData, setFeasibilityData] =
+    useState<SolarFeasibilityData | null>(null);
   const [geminiText, setGeminiText] = useState<string>("Loading explanation...");
   const [isGeminiLoading, setIsGeminiLoading] = useState(false);
   const [isBillLoading, setIsBillLoading] = useState(false);
 
   useEffect(() => {
-    const storedData = getStoredService1Data();
-
-    setHasCalculated(storedData.hasCalculated ?? false);
-    setLocation(typeof storedData.location === "string" ? storedData.location : "");
-    setMonthlyBill(
-      typeof storedData.monthlyBill === "number" ? storedData.monthlyBill : ""
-    );
-    setResults(storedData.results ?? null);
+    setLocation("");
+    setMonthlyBill("");
+    setResults(null);
+    setFeasibilityData(null);
+    setHasCalculated(false);
     setHasHydrated(true);
   }, []);
 
@@ -138,10 +203,11 @@ export default function Service1Page() {
         location,
         monthlyBill,
         results,
+        feasibilityData,
         hasCalculated,
       })
     );
-  }, [hasHydrated, location, monthlyBill, results, hasCalculated]);
+  }, [hasHydrated, location, monthlyBill, results, feasibilityData, hasCalculated]);
 
   return (
     <div className="h-full flex flex-col bg-[#050808] text-gray-200">
@@ -179,8 +245,8 @@ export default function Service1Page() {
 
   {/* Description */}
   <p className="mt-4 text-sm md:text-base text-slate-400 max-w-2xl mx-auto">
-    Upload your bill and let our AI generate a hyper-accurate,
-    investment-grade solar feasibility score in seconds.
+    Upload your bill and run a deterministic, location-aware
+    solar feasibility score in seconds.
   </p>
 
 </motion.div>
@@ -212,7 +278,7 @@ export default function Service1Page() {
   <div className="bg-[#131A1A] border border-[#2A3737] rounded-xl px-4 py-3">
     <input
       type="text"
-      placeholder="Enter your location"
+      placeholder="e.g. Patna, Bihar"
       value={location}
       onChange={(e) => setLocation(e.target.value)}
       className="w-full bg-transparent outline-none text-white placeholder:text-gray-500 text-sm"
@@ -224,22 +290,16 @@ export default function Service1Page() {
   {/* Label */}
   <div className="flex items-center justify-between">
     <label className="text-xs font-bold uppercase tracking-widest text-gray-400">
-      Monthly Usage
+      MONTHLY ELECTRICITY BILL
     </label>
 
-    {/* Optional value chip (can remove later) */}
-{monthlyBill !== "" && (
-  <span className="text-xs font-mono text-teal-400 bg-teal-500/10 px-2 py-1 rounded-md">
-    ₹ {monthlyBill}
-  </span>
-)}
   </div>
 
   {/* Input container */}
   <div className="bg-[#131A1A] border border-[#2A3737] rounded-xl px-4 py-3">
     <input
       type="number"
-      placeholder="e.g. 2500"
+      placeholder="e.g. ₹2,500"
       value={monthlyBill}
       onChange={(e) =>
         setMonthlyBill(e.target.value === "" ? "" : Number(e.target.value))
@@ -343,6 +403,7 @@ try {
 <button
   onClick={async () => {
     setError("");
+    setFeasibilityData(null);
 
     if (!location) {
       setError("Please enter your location.");
@@ -354,13 +415,45 @@ try {
       return;
     }
 
-    const FEASIBILITY_SCORE = getFeasibilityScore(location);
+    const billAmount = monthlyBill;
+
+    setGeminiText("");
+    setIsGeminiLoading(true);
+
+    let feasibilityResponse: SolarFeasibilityData;
+
+    try {
+      const res = await fetch("/api/solar-feasibility", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ location }),
+      });
+
+      const data = await res.json();
+
+      if (!res.ok) {
+        throw new Error(data.error || "Solar feasibility lookup failed.");
+      }
+
+      feasibilityResponse = data as SolarFeasibilityData;
+    } catch (error) {
+      setError(
+        error instanceof Error
+          ? error.message
+          : "Solar feasibility lookup failed. Please try another Indian location."
+      );
+      setHasCalculated(false);
+      setResults(null);
+      setIsGeminiLoading(false);
+      return;
+    }
 
     const calculationResult = calculateSolarBenefits({
-      monthlyBill,
+      monthlyBill: billAmount,
       tariffPerKWh: TARIFF_PER_KWH,
       offsetFactor: OFFSET_FACTOR,
-      feasibilityScore: FEASIBILITY_SCORE,
+      feasibilityScore: feasibilityResponse.feasibilityScore,
+      solarProductionPerKWDay: feasibilityResponse.solarProductionPerKWDay,
     });
 
     const investmentLabel = getInvestmentLabel(
@@ -368,18 +461,16 @@ try {
     );
 
     setResults(calculationResult);
+    setFeasibilityData(feasibilityResponse);
     setHasCalculated(true);
-
-    setGeminiText("");
-    setIsGeminiLoading(true);
 
     try {
       const res = await fetch("/api/gemini-explanation", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          location,
-          monthlyBill,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            location,
+          monthlyBill: billAmount,
           systemSizeKW: calculationResult.systemSizeKW,
           paybackYears: calculationResult.paybackYears,
           investmentLabel,
@@ -557,6 +648,54 @@ shadow-none
     </p>
   </div>
 
+  {feasibilityData && (
+    <div className="rounded-2xl bg-[#061E29]/70 border border-[#5F9598]/20 p-5">
+      <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <p className="text-xs uppercase tracking-wider text-[#7EE081]">
+            Environmental Factors
+          </p>
+          <p className="mt-1 text-sm text-[#F3F4F4]/70">
+            {feasibilityData.location.name}
+          </p>
+        </div>
+        <p className="text-xs text-[#F3F4F4]/50">
+          {feasibilityData.location.latitude.toFixed(2)},{" "}
+          {feasibilityData.location.longitude.toFixed(2)} |{" "}
+          {feasibilityData.location.source}
+        </p>
+      </div>
+
+      <div className="mt-4 grid gap-3 md:grid-cols-3">
+        <FactorCard
+          label="Solar GHI"
+          value={`${feasibilityData.annualGHI.toFixed(2)} kWh/m2/day`}
+          score={feasibilityData.factors.ghi.normalized}
+          detail={`${Math.round(feasibilityData.factors.ghi.weight * 100)}% weight`}
+        />
+        <FactorCard
+          label="Temperature"
+          value={`${feasibilityData.annualTemperature.toFixed(1)} C`}
+          score={feasibilityData.factors.temperature.normalized}
+          detail={`${Math.round(feasibilityData.factors.temperature.weight * 100)}% weight`}
+        />
+        <FactorCard
+          label="Monsoon Stability"
+          value={`${feasibilityData.factors.monsoonStability.normalized.toFixed(1)} / 100`}
+          score={feasibilityData.factors.monsoonStability.normalized}
+          detail={`${Math.round(feasibilityData.monsoonRatio * 100)}% GHI retention | ${feasibilityData.monsoonPrecipitation.toFixed(2)} mm/day rain`}
+        />
+      </div>
+
+      <p className="mt-3 text-xs text-[#F3F4F4]/50">
+        Solar production assumption:{" "}
+        {feasibilityData.solarProductionPerKWDay.toFixed(2)} kWh/day/kW
+        using NASA annual GHI x {feasibilityData.performanceRatio.toFixed(2)} performance ratio.
+        Monsoon stability combines GHI retention, seasonal stability, and rainfall intensity.
+      </p>
+    </div>
+  )}
+
   {/* EXECUTIVE SUMMARY */}
   <div className="rounded-2xl bg-[#1D546D]/30 border border-white/10 p-6">
     <p className="text-xs uppercase tracking-wider text-[#7EE081] mb-2">
@@ -574,7 +713,7 @@ shadow-none
     if (!results) return;
 
     router.push(
-      `/service2?kw=${results.systemSizeKW}&tariff=${TARIFF_PER_KWH}&sun=4.5&bill=${monthlyBill}&location=${location}`
+      `/service2?kw=${results.systemSizeKW}&tariff=${TARIFF_PER_KWH}&sun=${results.solarProductionPerKWDay}&bill=${monthlyBill}&location=${encodeURIComponent(location)}`
     );
   }}
   className="

@@ -1,69 +1,133 @@
-from pulp import LpMinimize, LpProblem, LpVariable, PULP_CBC_CMD
+from pulp import LpMinimize, LpProblem, LpStatus, LpVariable, PULP_CBC_CMD, value
+
+
+HOME_IDS = ["Home1", "Home2B", "Home2", "Home3", "Home4"]
+HUB_ID = "Hub"
+
+VISIBLE_CONNECTIONS = [
+    ("Home1", "Home2"),
+    ("Home1", "Home2B"),
+    ("Home1", "Hub"),
+    ("Home2B", "Home2"),
+    ("Home2B", "Hub"),
+    ("Home2", "Home3"),
+    ("Home2", "Hub"),
+    ("Home2", "Home4"),
+    ("Hub", "Home3"),
+    ("Hub", "Home4"),
+]
+
+
+def _round_metric(number):
+    return round(float(number or 0), 2)
+
 
 def optimize_energy(data):
-    # Inputs
-    solar_A = data["solar_A"]
-    demand_A = data["demand_A"]
-    demand_B = data["demand_B"]
-    demand_C = data["demand_C"]
-    battery_B = data["battery_B"]
+    homes = {home["id"]: home for home in data["homes"]}
+    grid_price = float(data["grid_price"])
+    p2p_price = float(data["p2p_price"])
 
-    grid_price = data["grid_price"]
-    p2p_price = data["p2p_price"]
+    supply = {
+        home_id: float(homes[home_id]["solar"]) + float(homes[home_id]["battery"])
+        for home_id in HOME_IDS
+    }
+    demand = {home_id: float(homes[home_id]["demand"]) for home_id in HOME_IDS}
 
-    # Create problem
-    prob = LpProblem("Energy_Optimization", LpMinimize)
+    problem = LpProblem("Zenith_Lumen_Optimization", LpMinimize)
 
-    # Decision variables
-    A_to_B = LpVariable("A_to_B", lowBound=0)
-    A_to_C = LpVariable("A_to_C", lowBound=0)
-    B_to_C = LpVariable("B_to_C", lowBound=0)
+    peer_flows = {
+        (source, target): LpVariable(f"{source}_to_{target}", lowBound=0)
+        for source, target in VISIBLE_CONNECTIONS
+    }
+    grid_imports = {
+        home_id: LpVariable(f"grid_to_{home_id}", lowBound=0)
+        for home_id in HOME_IDS
+    }
+    local_to_self = {
+        home_id: LpVariable(f"local_to_{home_id}", lowBound=0)
+        for home_id in HOME_IDS
+    }
+    unused_local = {
+        home_id: LpVariable(f"unused_{home_id}", lowBound=0)
+        for home_id in HOME_IDS
+    }
 
-    grid_to_A = LpVariable("grid_to_A", lowBound=0)
-    grid_to_B = LpVariable("grid_to_B", lowBound=0)
-    grid_to_C = LpVariable("grid_to_C", lowBound=0)
-
-    # Objective → minimize cost
-    prob += (
-        grid_price * (grid_to_A + grid_to_B + grid_to_C)
-        + p2p_price * (A_to_B + A_to_C + B_to_C)
+    problem += (
+        grid_price * sum(grid_imports.values())
+        + p2p_price * sum(peer_flows.values())
     )
 
-    # Constraints
+    for home_id in HOME_IDS:
+        incoming = sum(
+            variable
+            for (source, target), variable in peer_flows.items()
+            if target == home_id
+        )
+        outgoing = sum(
+            variable
+            for (source, target), variable in peer_flows.items()
+            if source == home_id
+        )
 
-    # House A
-    prob += solar_A + grid_to_A == demand_A + A_to_B + A_to_C
+        problem += (
+            local_to_self[home_id] + outgoing + unused_local[home_id]
+            == supply[home_id]
+        )
+        problem += local_to_self[home_id] + incoming + grid_imports[home_id] == demand[home_id]
 
-    # House B
-    prob += A_to_B + battery_B + grid_to_B == demand_B + B_to_C
+    hub_inflow = sum(
+        variable
+        for (source, target), variable in peer_flows.items()
+        if target == HUB_ID
+    )
+    hub_outflow = sum(
+        variable
+        for (source, target), variable in peer_flows.items()
+        if source == HUB_ID
+    )
+    problem += hub_inflow == hub_outflow
 
-    # House C
-    prob += A_to_C + B_to_C + grid_to_C == demand_C
+    problem.solve(PULP_CBC_CMD(msg=0))
 
-    # Solve
-    prob.solve(PULP_CBC_CMD(msg=0))
+    solver_status = LpStatus.get(problem.status, "Unknown")
+    if solver_status != "Optimal":
+        return {
+            "error": "Optimization did not reach an optimal solution.",
+            "solverStatus": solver_status,
+        }
 
-    # -----------------------------
-    # NEW: Baseline + Savings Logic
-    # -----------------------------
+    flows = [
+        {
+            "from": source,
+            "to": target,
+            "amount": _round_metric(variable.varValue),
+        }
+        for (source, target), variable in peer_flows.items()
+        if (variable.varValue or 0) > 0.0001
+    ]
 
-    optimized_cost = prob.objective.value()
+    grid_import = sum(variable.varValue or 0 for variable in grid_imports.values())
+    shared = sum(flow["amount"] for flow in flows if flow["from"] != HUB_ID)
+    baseline_grid_import = sum(
+        max(demand[home_id] - supply[home_id], 0)
+        for home_id in HOME_IDS
+    )
+    before_cost = baseline_grid_import * grid_price
+    after_cost = value(problem.objective) or 0
+    savings = before_cost - after_cost
+    efficiency = (
+        ((baseline_grid_import - grid_import) / baseline_grid_import) * 100
+        if baseline_grid_import > 0
+        else 100
+    )
 
-    baseline_cost = (demand_A + demand_B + demand_C) * grid_price
-    savings = baseline_cost - optimized_cost
-
-    efficiency = (savings / baseline_cost) * 100 if baseline_cost != 0 else 0
-
-    # Output
     return {
-        "A_to_B": A_to_B.varValue,
-        "A_to_C": A_to_C.varValue,
-        "B_to_C": B_to_C.varValue,
-        "grid_to_A": grid_to_A.varValue,
-        "grid_to_B": grid_to_B.varValue,
-        "grid_to_C": grid_to_C.varValue,
-        "total_cost": optimized_cost,
-        "baseline_cost": baseline_cost,
-        "savings": savings,
-        "efficiency_gain_percent": round(efficiency, 2)
+        "flows": flows,
+        "beforeCost": _round_metric(before_cost),
+        "afterCost": _round_metric(after_cost),
+        "savings": _round_metric(savings),
+        "efficiency": _round_metric(max(0, min(efficiency, 100))),
+        "shared": _round_metric(shared),
+        "gridImport": _round_metric(grid_import),
+        "solverStatus": solver_status,
     }

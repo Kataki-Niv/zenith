@@ -5,6 +5,7 @@ export type SolarCalculationInput = {
   tariffPerKWh: number;
   offsetFactor: number;
   feasibilityScore: number;
+  solarProductionPerKWDay?: number;
 };
 
 export type SolarCalculationResult = {
@@ -15,6 +16,7 @@ export type SolarCalculationResult = {
   paybackYears: number;
   lifetimeProfit: number;
   feasibilityScore: number;
+  solarProductionPerKWDay: number;
 };
 
 export function calculateSolarBenefits(
@@ -25,6 +27,7 @@ export function calculateSolarBenefits(
     tariffPerKWh,
     offsetFactor,
     feasibilityScore,
+    solarProductionPerKWDay,
   } = input;
 
   /* -------------------------
@@ -45,7 +48,9 @@ export function calculateSolarBenefits(
   -------------------------- */
   const IDEAL_PRODUCTION_PER_KW = 4.5; // India avg (kWh/day)
   const productionPerKW =
-    IDEAL_PRODUCTION_PER_KW * efficiency;
+    typeof solarProductionPerKWDay === "number" && solarProductionPerKWDay > 0
+      ? solarProductionPerKWDay
+      : IDEAL_PRODUCTION_PER_KW * efficiency;
 
   /* -------------------------
      4. System sizing
@@ -118,5 +123,6 @@ export function calculateSolarBenefits(
     paybackYears,
     lifetimeProfit: Math.round(lifetimeProfit),
     feasibilityScore,
+    solarProductionPerKWDay: productionPerKW,
   };
 }

@@ -5,18 +5,37 @@ import { motion } from "framer-motion";
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 
-const initialMetrics = {
-  shared: 1873,
-  savings: 3500,
-  efficiency: 78,
-  beforeCost: 3820,
-  afterCost: 2420,
-};
-
 type OptimizationFlow = {
   from: string;
   to: string;
   amount: number;
+};
+
+type OptimizationMetrics = {
+  shared: number;
+  savings: number;
+  efficiency: number;
+  beforeCost: number;
+  afterCost: number;
+};
+
+type HomeConfig = {
+  id: "Home1" | "Home2B" | "Home2" | "Home3" | "Home4";
+  label: string;
+  solar: number;
+  demand: number;
+  battery: number;
+};
+
+type TariffConfig = {
+  grid_price: number;
+  p2p_price: number;
+};
+
+type LumenResponse = OptimizationMetrics & {
+  flows: OptimizationFlow[];
+  gridImport: number;
+  solverStatus: string;
 };
 
 type HistoryEntry = {
@@ -33,6 +52,40 @@ type NetworkConnection = {
   color: "cyan" | "amber" | "green";
   dot: { cx: number; cy: number; path: string };
 };
+
+const defaultHomes: HomeConfig[] = [
+  { id: "Home1", label: "Home 1", solar: 18, demand: 6, battery: 1 },
+  { id: "Home2B", label: "Home 2", solar: 8, demand: 7, battery: 2 },
+  { id: "Home2", label: "Your Home", solar: 10, demand: 6, battery: 2 },
+  { id: "Home3", label: "Home 3", solar: 1, demand: 14, battery: 0 },
+  { id: "Home4", label: "Home 4", solar: 0, demand: 12, battery: 0 },
+];
+
+const defaultTariffs: TariffConfig = {
+  grid_price: 12,
+  p2p_price: 3,
+};
+
+const calculateBaselineMetrics = (
+  homes: HomeConfig[],
+  tariffs: TariffConfig
+): OptimizationMetrics => {
+  const gridKwh = homes.reduce((total, home) => {
+    const localSupply = home.solar + home.battery;
+    return total + Math.max(home.demand - localSupply, 0);
+  }, 0);
+  const beforeCost = gridKwh * tariffs.grid_price;
+
+  return {
+    shared: 0,
+    savings: 0,
+    efficiency: 0,
+    beforeCost,
+    afterCost: beforeCost,
+  };
+};
+
+const initialMetrics = calculateBaselineMetrics(defaultHomes, defaultTariffs);
 
 const networkConnections: NetworkConnection[] = [
   {
@@ -136,6 +189,8 @@ const staggerContainer = {
 };
 
 export default function GridGuardian() {
+  const [homes, setHomes] = useState<HomeConfig[]>(defaultHomes);
+  const [tariffs, setTariffs] = useState<TariffConfig>(defaultTariffs);
   const [metrics, setMetrics] = useState(initialMetrics);
   const [displayMetrics, setDisplayMetrics] = useState(initialMetrics);
   const [flows, setFlows] = useState<OptimizationFlow[]>([]);
@@ -147,6 +202,10 @@ export default function GridGuardian() {
   const [isRunning, setIsRunning] = useState(false);
   const [isComplete, setIsComplete] = useState(false);
   const [pulse, setPulse] = useState(false);
+  const [isConfigOpen, setIsConfigOpen] = useState(false);
+  const [errorMessage, setErrorMessage] = useState("");
+  const [solverStatus, setSolverStatus] = useState("Ready");
+  const [gridImport, setGridImport] = useState(0);
 
   const activeFlowMap = new Map(
     flows.map((flow) => [`${flow.from}-${flow.to}`, flow.amount])
@@ -201,6 +260,47 @@ export default function GridGuardian() {
     return () => window.clearTimeout(timer);
   }, [pulse]);
 
+  useEffect(() => {
+    const baselineMetrics = calculateBaselineMetrics(homes, tariffs);
+
+    setMetrics(baselineMetrics);
+    setFlows([]);
+    setIsComplete(false);
+    setErrorMessage("");
+    setSolverStatus("Ready");
+    setGridImport(
+      homes.reduce((total, home) => {
+        const localSupply = home.solar + home.battery;
+        return total + Math.max(home.demand - localSupply, 0);
+      }, 0)
+    );
+  }, [homes, tariffs]);
+
+  const updateHomeValue = (
+    homeId: HomeConfig["id"],
+    field: "solar" | "demand" | "battery",
+    value: string
+  ) => {
+    const numericValue = Number(value);
+
+    setHomes((currentHomes) =>
+      currentHomes.map((home) =>
+        home.id === homeId
+          ? { ...home, [field]: Number.isFinite(numericValue) ? Math.max(numericValue, 0) : 0 }
+          : home
+      )
+    );
+  };
+
+  const updateTariffValue = (field: keyof TariffConfig, value: string) => {
+    const numericValue = Number(value);
+
+    setTariffs((currentTariffs) => ({
+      ...currentTariffs,
+      [field]: Number.isFinite(numericValue) ? Math.max(numericValue, 0.01) : 0.01,
+    }));
+  };
+
   const handleOptimization = async () => {
     if (isRunning) {
       return;
@@ -209,37 +309,61 @@ export default function GridGuardian() {
     setIsRunning(true);
     setIsComplete(false);
     setPulse(false);
+    setErrorMessage("");
+    setSolverStatus("Solving");
     try {
-      const response = await fetch("/api/optimize");
+      const response = await fetch("/api/lumen", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          homes: homes.map(({ id, solar, demand, battery }) => ({
+            id,
+            solar,
+            demand,
+            battery,
+          })),
+          grid_price: tariffs.grid_price,
+          p2p_price: tariffs.p2p_price,
+        }),
+      });
       const result = await response.json();
 
       if (!response.ok) {
-        throw new Error("Optimization request failed.");
+        const issues = Array.isArray(result.issues)
+          ? ` ${result.issues.join(" ")}`
+          : "";
+        throw new Error(result.error ? `${result.error}${issues}` : "Optimization request failed.");
       }
 
-      setFlows(Array.isArray(result.flows) ? result.flows : []);
-      setMetrics((prev) => ({
-        ...prev,
-        savings:
-          typeof result.savings === "number" ? result.savings : prev.savings,
+      const optimization = result as LumenResponse;
+
+      setFlows(Array.isArray(optimization.flows) ? optimization.flows : []);
+      setMetrics({
+        shared: typeof optimization.shared === "number" ? optimization.shared : 0,
+        savings: typeof optimization.savings === "number" ? optimization.savings : 0,
         efficiency:
-          typeof result.efficiency === "number"
-            ? Math.min(result.efficiency, 100)
-            : prev.efficiency,
+          typeof optimization.efficiency === "number"
+            ? Math.min(Math.max(optimization.efficiency, 0), 100)
+            : 0,
         beforeCost:
-          typeof result.beforeCost === "number" ? result.beforeCost : prev.beforeCost,
+          typeof optimization.beforeCost === "number" ? optimization.beforeCost : 0,
         afterCost:
-          typeof result.afterCost === "number"
-            ? Math.min(
-                result.afterCost,
-                typeof result.beforeCost === "number"
-                  ? result.beforeCost - 1
-                  : prev.beforeCost - 1
-              )
-            : prev.afterCost,
-      }));
+          typeof optimization.afterCost === "number" ? optimization.afterCost : 0,
+      });
+      setGridImport(
+        typeof optimization.gridImport === "number" ? optimization.gridImport : 0
+      );
+      setSolverStatus(optimization.solverStatus || "Unknown");
       setHistoryEntries((prev) => [
-        { title: "Optimization Complete", time: "Just now", active: true },
+        {
+          title: "Optimization Complete",
+          time: `${optimization.solverStatus || "Solved"} | ${Math.round(
+            optimization.gridImport ?? 0
+          )} kWh grid`,
+          active: true,
+        },
         ...prev.map((entry) => ({ ...entry, active: false })),
       ]);
       setIsRunning(false);
@@ -247,6 +371,13 @@ export default function GridGuardian() {
       setPulse(true);
     } catch (error) {
       console.error("Optimization request failed:", error);
+      setErrorMessage(
+        error instanceof Error
+          ? error.message
+          : "Optimization failed. Check the simulation inputs and try again."
+      );
+      setSolverStatus("Error");
+      setFlows([]);
       setIsRunning(false);
     }
   };
@@ -315,7 +446,7 @@ export default function GridGuardian() {
 
         <div className="mt-5 space-y-4">
           <motion.div variants={fadeUp} className="grid grid-cols-4 gap-3">
-              <KpiCard label="Total Energy Shared (kWh)" value="1,873 kWh" icon="share" highlight={pulse}>
+              <KpiCard label="Total Energy Shared (kWh)" value={`${displayMetrics.shared.toLocaleString("en-IN")} kWh`} icon="share" highlight={pulse}>
                 <p className="mt-3 text-[11px] text-cyan-200/70">Across the full connected microgrid</p>
               </KpiCard>
 
@@ -416,12 +547,115 @@ export default function GridGuardian() {
                     </span>
                     {isComplete ? (
                       <span className="text-[11px] font-medium text-emerald-200 animate-pulse">
-                        +Rs 700 additional savings achieved
+                        {displayMetrics.savings > 0
+                          ? `Rs ${displayMetrics.savings.toLocaleString("en-IN")} savings achieved`
+                          : "No savings under current inputs"}
                       </span>
                     ) : null}
                   </span>
                 </span>
               </button>
+          </motion.div>
+
+          <motion.div
+            variants={fadeUp}
+            className="rounded-[22px] border border-white/6 bg-[linear-gradient(180deg,rgba(18,27,24,0.94),rgba(9,17,15,0.98))] p-3"
+          >
+            <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+              <div>
+                <p className="text-[15px] text-emerald-100/55">Simulation Configuration</p>
+                <h2 className="mt-1 text-[22px] font-bold leading-tight text-white">
+                  Five-Home Inputs
+                </h2>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-full border border-cyan-400/18 bg-cyan-500/10 px-4 py-1 text-sm text-cyan-100">
+                  {solverStatus}
+                </span>
+                <span className="rounded-full border border-emerald-400/18 bg-emerald-500/10 px-4 py-1 text-sm text-emerald-200">
+                  Grid {gridImport.toLocaleString("en-IN")} kWh
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsConfigOpen((current) => !current)}
+                  className="rounded-full border border-white/10 bg-white/5 px-4 py-1 text-sm text-slate-200 transition hover:border-emerald-300/35 hover:bg-emerald-500/10"
+                >
+                  {isConfigOpen ? "Hide Inputs" : "Edit Inputs"}
+                </button>
+              </div>
+            </div>
+
+            {errorMessage ? (
+              <div className="mt-3 rounded-2xl border border-rose-300/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-100">
+                {errorMessage}
+              </div>
+            ) : null}
+
+            {isConfigOpen ? (
+              <div className="mt-4 space-y-4">
+                <div className="grid gap-2 md:grid-cols-3">
+                  <NumberField
+                    label="Grid price"
+                    value={tariffs.grid_price}
+                    min={0.01}
+                    step={0.5}
+                    suffix="Rs/kWh"
+                    onChange={(value) => updateTariffValue("grid_price", value)}
+                  />
+                  <NumberField
+                    label="P2P price"
+                    value={tariffs.p2p_price}
+                    min={0.01}
+                    step={0.5}
+                    suffix="Rs/kWh"
+                    onChange={(value) => updateTariffValue("p2p_price", value)}
+                  />
+                  <div className="rounded-2xl border border-white/5 bg-[#071311] p-3">
+                    <p className="text-xs text-emerald-100/58">Current baseline</p>
+                    <p className="mt-2 text-[20px] font-black text-white">
+                      Rs {Math.round(metrics.beforeCost).toLocaleString("en-IN")}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid gap-2 md:grid-cols-5">
+                  {homes.map((home) => (
+                    <div key={home.id} className="rounded-2xl border border-white/5 bg-[#071311] p-3">
+                      <p className="text-sm font-semibold text-white">{home.label}</p>
+                      <div className="mt-3 space-y-2">
+                        <NumberField
+                          label="Solar"
+                          value={home.solar}
+                          min={0}
+                          step={0.5}
+                          suffix="kWh"
+                          compact
+                          onChange={(value) => updateHomeValue(home.id, "solar", value)}
+                        />
+                        <NumberField
+                          label="Demand"
+                          value={home.demand}
+                          min={0}
+                          step={0.5}
+                          suffix="kWh"
+                          compact
+                          onChange={(value) => updateHomeValue(home.id, "demand", value)}
+                        />
+                        <NumberField
+                          label="Battery"
+                          value={home.battery}
+                          min={0}
+                          step={0.5}
+                          suffix="kWh"
+                          compact
+                          onChange={(value) => updateHomeValue(home.id, "battery", value)}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
           </motion.div>
 
           <motion.div
@@ -517,11 +751,11 @@ export default function GridGuardian() {
                   })}
                 </svg>
 
-                <Node className="left-[10%] top-[22%]" title="Home 1" subtitle="Surplus" ring="cyan" icon="sun" pulse />
-                <Node className="left-[26%] top-[70%]" title="Home 2" subtitle="Generating" ring="sky" icon="home" />
-                <Node className="left-[44%] top-[15%]" title="Your Home" subtitle="Generating" ring="teal-highlight" icon="home" />
+                <Node className="left-[10%] top-[22%]" title="Home 1" subtitle="Solar Surplus" ring="cyan" icon="sun" pulse />
+                <Node className="left-[26%] top-[70%]" title="Home 2" subtitle="Solar Surplus" ring="sky" icon="home" />
+                <Node className="left-[44%] top-[15%]" title="Your Home" subtitle="Solar Surplus" ring="teal-highlight" icon="home" />
                 <Node className="left-[50%] top-[53%]" title="Microgrid Hub" subtitle="Routing" ring="teal" icon="hub" />
-                <Node className="left-[80%] top-[28%]" title="Home 3" subtitle="Consuming" ring="rose" icon="home" />
+                <Node className="left-[80%] top-[28%]" title="Home 3" subtitle="Net Importing" ring="rose" icon="home" />
                 <Node className="left-[82%] top-[72%]" title="Home 4" subtitle="Demand Spike" ring="amber" icon="bolt" pulse={pulse} />
               </div>
           </motion.div>
@@ -579,6 +813,45 @@ export default function GridGuardian() {
         </div>
       </motion.div>
     </section>
+  );
+}
+
+function NumberField({
+  label,
+  value,
+  min,
+  step,
+  suffix,
+  compact = false,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  step: number;
+  suffix: string;
+  compact?: boolean;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label
+      className={`block rounded-2xl border border-white/5 bg-black/15 ${
+        compact ? "px-3 py-2" : "p-3"
+      }`}
+    >
+      <span className="flex items-center justify-between gap-2 text-xs text-emerald-100/58">
+        {label}
+        <span className="text-[10px] text-emerald-100/32">{suffix}</span>
+      </span>
+      <input
+        type="number"
+        min={min}
+        step={step}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="mt-2 w-full rounded-xl border border-white/8 bg-slate-950/70 px-3 py-2 text-sm font-semibold text-white outline-none transition focus:border-emerald-300/45 focus:ring-2 focus:ring-emerald-400/10"
+      />
+    </label>
   );
 }
 
