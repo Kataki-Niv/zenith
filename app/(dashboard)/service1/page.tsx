@@ -278,7 +278,7 @@ export default function Service1Page() {
   <div className="bg-[#131A1A] border border-[#2A3737] rounded-xl px-4 py-3">
     <input
       type="text"
-      placeholder="e.g. Patna, Bihar"
+      placeholder="e.g. Mumbai, Maharashtra"
       value={location}
       onChange={(e) => setLocation(e.target.value)}
       className="w-full bg-transparent outline-none text-white placeholder:text-gray-500 text-sm"
@@ -517,7 +517,7 @@ shadow-none
 </button>
 
             {hasCalculated && (
-  <div className="mt-6  rounded-lg bg-[#061E29]/70 border border-[#5F9598]/20 p-4">
+  <div className="mt-6  rounded-lg bg-[#061E29]/70 border border-[#5F9598]/20 px-4 py-3">
     <p className="text-lg font-medium text-[#7EE081] mb-2 flex items-center gap-2">
       💡 Did you know?
     </p>
@@ -552,7 +552,8 @@ shadow-none
 
   </div>
 ) : (
-  <div className="h-full rounded-xl bg-[#0A0F0F]/80 backdrop-blur-xl
+  <>
+  <div className="rounded-xl bg-[#0A0F0F]/80 backdrop-blur-xl
                 border border-[#1E2A2A]
                 p-8 overflow-y-auto space-y-8">
 
@@ -648,7 +649,28 @@ shadow-none
     </p>
   </div>
 
-  {feasibilityData && (
+  {/* EXECUTIVE SUMMARY */}
+  <div className="rounded-2xl bg-[#1D546D]/30 border border-white/10 p-6">
+    <p className="text-xs uppercase tracking-wider text-[#7EE081] mb-2">
+      Executive Summary
+    </p>
+    <p className="text-sm text-[#F3F4F4]/80 whitespace-pre-line leading-relaxed">
+      {isGeminiLoading
+        ? "Analyzing your solar feasibility..."
+        : geminiText}
+    </p>
+  </div>
+
+</div>
+
+  </>
+)}
+
+
+        </div>
+
+        {hasCalculated && feasibilityData && (
+          <div className="lg:col-span-5 mt-6">
     <div className="rounded-2xl bg-[#061E29]/70 border border-[#5F9598]/20 p-5">
       <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between">
         <div>
@@ -694,20 +716,11 @@ shadow-none
         Monsoon stability combines GHI retention, seasonal stability, and rainfall intensity.
       </p>
     </div>
+          </div>
   )}
 
-  {/* EXECUTIVE SUMMARY */}
-  <div className="rounded-2xl bg-[#1D546D]/30 border border-white/10 p-6">
-    <p className="text-xs uppercase tracking-wider text-[#7EE081] mb-2">
-      Executive Summary
-    </p>
-    <p className="text-sm text-[#F3F4F4]/80 whitespace-pre-line leading-relaxed">
-      {isGeminiLoading
-        ? "Analyzing your solar feasibility..."
-        : geminiText}
-    </p>
-  </div>
-
+  {hasCalculated && (
+  <>
   <button
   onClick={() => {
     if (!results) return;
@@ -717,6 +730,7 @@ shadow-none
     );
   }}
   className="
+   lg:col-span-3 lg:col-start-3
    w-full mt-6
 rounded-full
 px-6 py-3
@@ -730,12 +744,33 @@ transition-all
 >
   📈 Analyze Future Profitability
 </button>
+  <button
+  onClick={() => {
+    if (!results) return;
 
-</div>
+    router.push(
+      `/service3?kw=${results.systemSizeKW}&tariff=${TARIFF_PER_KWH}&bill=${monthlyBill}&location=${encodeURIComponent(location)}`
+    );
+  }}
+  className="
+   lg:col-span-3 lg:col-start-3
+   w-full mt-3
+rounded-full
+px-6 py-3
+flex items-center justify-center gap-3
+font-semibold tracking-wide uppercase
+bg-slate-900
+hover:bg-slate-800
+border border-emerald-500/40
+text-emerald-300
+transition-all
+  "
+>
+  Check Subsidy Eligibility
+</button>
+  </>
 )}
 
-
-        </div>
 
       </div>
     </div>

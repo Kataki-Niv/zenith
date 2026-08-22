@@ -207,7 +207,7 @@ function HeroSection({
           </button>
 
           <button
-            onClick={() => router.push("/demo")}
+            onClick={() => navigateProtected("/engine")}
             className="w-full sm:w-auto bg-white/5 border border-white/10 px-6 py-3.5 rounded-full font-semibold hover:bg-white/10 transition-all flex items-center justify-center gap-2"
           >
             <Play size={18} className="fill-white" /> Watch Demo

@@ -209,7 +209,7 @@ export function calculateEnvironmentalFeasibility(
   const annualGHI = safeValue(climateData.ghi.ANN);
   const annualTemperature = safeValue(climateData.temperature.ANN);
   const monsoonGHI = averageValues(climateData.ghi, MONSOON_MONTHS);
-  const monsoonRatio = annualGHI > 0 ? monsoonGHI / annualGHI : 0;
+  const monsoonRatio = clamp(annualGHI > 0 ? monsoonGHI / annualGHI : 0, 0, 1);
   const monsoonPrecipitation = averageValues(
     climateData.precipitation,
     MONSOON_MONTHS

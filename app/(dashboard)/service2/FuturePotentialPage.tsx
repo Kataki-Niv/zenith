@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer,
@@ -67,6 +68,9 @@ interface SiteProfile {
   baseRate: number;
   recommendedKw: number;
   recommendedStorage: number;
+  solarProductionPerKwDay?: number;
+  monthlyBill?: number;
+  isPersonalized?: boolean;
 }
 
 // ==========================================
@@ -234,15 +238,63 @@ function useDebounce<T>(value: T, ms = 250) {
 
 // Clamp utility
 const clamp = (v: number, min: number, max: number) => Math.min(Math.max(v, min), max);
+const MODEL_YEARS = 20;
+
+const parsePositiveParam = (params: URLSearchParams, key: string): number | null => {
+  const raw = params.get(key);
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+};
+
+const parseService1Project = (params: URLSearchParams): SiteProfile | null => {
+  const kw = parsePositiveParam(params, "kw");
+  const tariff = parsePositiveParam(params, "tariff");
+  const sun = parsePositiveParam(params, "sun");
+  const bill = parsePositiveParam(params, "bill");
+  const location = params.get("location")?.trim();
+
+  if (!kw || !tariff || !sun || !bill || !location) {
+    return null;
+  }
+
+  return {
+    id: "service1-personalized",
+    name: `${location} Solar Project`,
+    type: `Personalized · ₹${Math.round(bill).toLocaleString("en-IN")}/mo`,
+    icon: <Zap size={16} />,
+    baseRate: tariff,
+    recommendedKw: kw,
+    recommendedStorage: 0,
+    solarProductionPerKwDay: sun,
+    monthlyBill: bill,
+    isPersonalized: true,
+  };
+};
 
 // ==========================================
 // MAIN PAGE
 // ==========================================
 
 export default function FuturePotentialPage() {
+  const searchParams = useSearchParams();
+  const service1Project = useMemo(
+    () => parseService1Project(new URLSearchParams(searchParams.toString())),
+    [searchParams]
+  );
+  const siteOptions = useMemo(
+    () => service1Project ? [service1Project, ...SITES] : SITES,
+    [service1Project]
+  );
   const dashboardRef = useRef<HTMLDivElement | null>(null);
   const [isExportingPDF, setIsExportingPDF] = useState(false);
-  const [activeSite, setActiveSite] = useState<SiteProfile>(SITES[0]);
+  const [activeSite, setActiveSite] = useState<SiteProfile>(service1Project ?? SITES[0]);
+
+  useEffect(() => {
+    if (service1Project) {
+      setActiveSite(service1Project);
+    }
+  }, [service1Project]);
 
   // Export (debounced guard built-in)
   const exportLock = useRef(false);
@@ -292,7 +344,7 @@ export default function FuturePotentialPage() {
           </motion.div>
 
           <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} className="bg-slate-900/60 p-2 rounded-2xl border border-slate-800 backdrop-blur-xl shadow-2xl flex flex-wrap gap-2">
-            {SITES.map((site) => (
+            {siteOptions.map((site) => (
               <button
                 key={site.id}
                 onClick={() => setActiveSite(site)}
@@ -327,12 +379,14 @@ function EstimatorDashboard({ onExportPDF, isExportingPDF, activeSite }: any) {
   const [isCopilotOpen, setIsCopilotOpen] = useState(false);
   const [aiText, setAiText] = useState("Zenith AI ready. Click 'Ask AI' to analyze this project.");
 const [isAiLoading, setIsAiLoading] = useState(false);
+  const initialSunHours = activeSite.solarProductionPerKwDay ?? 4.5;
+  const initialUtilisation = activeSite.solarProductionPerKwDay ? 1 : 0.85;
 
   // Engine states
   const [kW, setKW] = useState<number>(activeSite.recommendedKw);
-  const [hoursPerDay, setHoursPerDay] = useState<number>(4.5);
+  const [hoursPerDay, setHoursPerDay] = useState<number>(initialSunHours);
   const [pricePerKwh, setPricePerKwh] = useState<number>(activeSite.baseRate);
-  const [utilisation, setUtilisation] = useState<number>(0.85);
+  const [utilisation, setUtilisation] = useState<number>(initialUtilisation);
   const [batteryKWh, setBatteryKWh] = useState<number>(activeSite.recommendedStorage);
   const [peakArbitrageSpread, setPeakArbitrageSpread] = useState<number>(8);
   const [cyclesPerDay, setCyclesPerDay] = useState<number>(1.2);
@@ -354,12 +408,20 @@ const [isAiLoading, setIsAiLoading] = useState(false);
   const [enableAD, setEnableAD] = useState<number>(1);
   const [enableRecs, setEnableRecs] = useState<number>(1);
   const [recPrice, setRecPrice] = useState<number>(1200);
+  const systemSizeSliderMin = activeSite.isPersonalized ? Math.min(1, activeSite.recommendedKw) : 50;
+  const systemSizeSliderStep = activeSite.isPersonalized ? 0.1 : 50;
 
   // Keep UI-sync when activeSite changes
   useEffect(() => {
     setKW(activeSite.recommendedKw);
     setBatteryKWh(activeSite.recommendedStorage);
     setPricePerKwh(activeSite.baseRate);
+    setHoursPerDay(activeSite.solarProductionPerKwDay ?? 4.5);
+    setUtilisation(activeSite.solarProductionPerKwDay ? 1 : 0.85);
+    setDebtPercentage(activeSite.isPersonalized ? 0 : 70);
+    setEnableAD(activeSite.isPersonalized ? 0 : 1);
+    setEnableRecs(activeSite.isPersonalized ? 0 : 1);
+    setCorpTaxRate(activeSite.isPersonalized ? 0 : 0.2517);
   }, [activeSite]);
 
   // Defensive clamps to avoid invalid model inputs
@@ -392,13 +454,22 @@ const [isAiLoading, setIsAiLoading] = useState(false);
     } = debouncedInputs as any;
 
     let data: ChartData[] = [];
+    const isPersonalized = Boolean(activeSite.isPersonalized);
+    const annualConsumptionKWh =
+      isPersonalized && activeSite.monthlyBill && dpricePerKwh > 0
+        ? (activeSite.monthlyBill * 12) / dpricePerKwh
+        : null;
+    const effectiveDebtPercentage = ddebtPercentage;
+    const effectiveCorpTaxRate = isPersonalized ? 0 : dcorpTaxRate;
+    const recsEnabled = !isPersonalized && denableRecs === 1;
+    const depreciationEnabled = !isPersonalized;
 
     // capex
     const solarCapex = dkW * dcapexPerKW;
     const storageCapex = dbatteryKWh * dcapexPerKWh;
     const totalCapex = solarCapex + storageCapex;
 
-    const loanAmount = totalCapex * (ddebtPercentage / 100);
+    const loanAmount = totalCapex * (effectiveDebtPercentage / 100);
     const equityRequired = Math.max(0, totalCapex - loanAmount);
 
     // EMI: handle zero interest separately
@@ -420,20 +491,23 @@ const [isAiLoading, setIsAiLoading] = useState(false);
     let remainingDepreciationValue = totalCapex;
 
     const cashFlowsForIRR: number[] = [-equityRequired];
+    const cumulativeCashFlowsForPayback: number[] = [];
 
     // Battery modeling params (adjustable)
     const depthOfDischarge = 0.8; // assume 80% usable
     const roundTripEff = 0.9; // 90% efficiency
     const storageAvailability = 0.95; // availability factor
 
-    for (let year = 1; year <= 10; year++) {
+    for (let year = 1; year <= MODEL_YEARS; year++) {
       const currentTariff = dpricePerKwh * Math.pow(1 + dtariffEscalation, year - 1);
       const currentSpread = dpeakArbitrageSpread * Math.pow(1 + dtariffEscalation, year - 1);
       const currentOM = (totalCapex * 0.015) * Math.pow(1 + dinflationRate, year - 1);
 
       // Energy math
       const annualKwh = currentCapacity * dhoursPerDay * dutilisation * 365;
-      const yearSolarRev = annualKwh * currentTariff;
+      const compensatedSolarKwh =
+        annualConsumptionKWh === null ? annualKwh : Math.min(annualKwh, annualConsumptionKWh);
+      const yearSolarRev = compensatedSolarKwh * currentTariff;
 
       // battery degradation (applied at year end)
       const batteryDegradationRate = 0.025 + (dcyclesPerDay > 1.5 ? 0.015 : 0.005);
@@ -442,15 +516,15 @@ const [isAiLoading, setIsAiLoading] = useState(false);
       const yearStorageRev = dailyUsableKwh * currentSpread * 365 * currentBatteryHealth;
 
       // RECs
-      const yearRecRev = denableRecs === 1 ? (annualKwh / 1000) * drecPrice : 0;
+      const yearRecRev = recsEnabled ? (annualKwh / 1000) * drecPrice : 0;
       const debtPayment = year <= dloanTenure ? annualEMI : 0;
 
       // Depreciation
       let depreciationExpense = 0;
-      if (denableAD === 1) {
+      if (depreciationEnabled && denableAD === 1) {
         depreciationExpense = remainingDepreciationValue * 0.4;
         remainingDepreciationValue -= depreciationExpense;
-      } else {
+      } else if (depreciationEnabled) {
         depreciationExpense = totalCapex / 25;
       }
 
@@ -476,15 +550,16 @@ const [isAiLoading, setIsAiLoading] = useState(false);
       }
 
       const taxableIncome = Math.max(0, (yearSolarRev + yearStorageRev + yearRecRev) - currentOM - depreciationExpense - Math.max(0, interestComponent));
-      const taxesPaid = taxableIncome * dcorpTaxRate;
+      const taxesPaid = taxableIncome * effectiveCorpTaxRate;
 
-      const taxShield = (depreciationExpense + Math.max(0, interestComponent)) * dcorpTaxRate;
+      const taxShield = 0;
 
-      const netCashFlow = (yearSolarRev + yearStorageRev + yearRecRev) - currentOM - debtPayment - taxesPaid + taxShield;
+      const netCashFlow = (yearSolarRev + yearStorageRev + yearRecRev) - currentOM - debtPayment - taxesPaid;
       cumulativeCashFlow += netCashFlow;
       cumulativeKwh += annualKwh;
 
       cashFlowsForIRR.push(netCashFlow);
+      cumulativeCashFlowsForPayback.push(cumulativeCashFlow);
 
       data.push({
         year: `Y${year}`,
@@ -508,11 +583,11 @@ const [isAiLoading, setIsAiLoading] = useState(false);
     }
 
     // payback interpolation
-    let paybackYear = "10+";
-    for (let i = 0; i < data.length; i++) {
-      if (data[i].cumulativeCashFlow >= 0) {
-        const prevCF = i === 0 ? -equityRequired : data[i - 1].cumulativeCashFlow;
-        const currentCF = data[i].cumulativeCashFlow;
+    let paybackYear = `${MODEL_YEARS}+`;
+    for (let i = 0; i < cumulativeCashFlowsForPayback.length; i++) {
+      if (cumulativeCashFlowsForPayback[i] >= 0) {
+        const prevCF = i === 0 ? -equityRequired : cumulativeCashFlowsForPayback[i - 1];
+        const currentCF = cumulativeCashFlowsForPayback[i];
         const denom = (currentCF - prevCF) || 1;
         const fraction = Math.abs(prevCF) / denom;
         paybackYear = (i + fraction).toFixed(1);
@@ -537,7 +612,7 @@ const [isAiLoading, setIsAiLoading] = useState(false);
     };
 
     return { chartData: data, kpiData };
-  }, [debouncedInputs]); // only recalc when debounced inputs change
+  }, [debouncedInputs, activeSite.isPersonalized, activeSite.monthlyBill]); // only recalc when debounced inputs or entry mode changes
 
 
   const insights = useMemo(() => {
@@ -583,8 +658,8 @@ const [isAiLoading, setIsAiLoading] = useState(false);
   // CSV export (safe & deterministic)
   const handleExportCSV = useCallback(() => {
     try {
-      const headers = ["Year", "Capacity", "Gen", "Solar Rev", "Storage Rev", "REC Rev", "Tax Shield", "O&M", "Debt Service", "Net Cash Flow", "Cumulative"];
-      const rows = chartData.map((r) => [r.year, r.capacity, r.annualKwh, r.solarRev, r.storageRev, r.recRev, r.taxShield, r.omCost, r.debtService, r.netCashFlow, r.cumulativeCashFlow]);
+      const headers = ["Year", "Capacity", "Gen", "Solar Rev", "Storage Rev", "REC Rev", "O&M", "Debt Service", "Net Cash Flow", "Cumulative"];
+      const rows = chartData.map((r) => [r.year, r.capacity, r.annualKwh, r.solarRev, r.storageRev, r.recRev, r.omCost, r.debtService, r.netCashFlow, r.cumulativeCashFlow]);
       const csvContent = "data:text/csv;charset=utf-8," + headers.join(",") + "\n" + rows.map((e) => e.join(",")).join("\n");
       const link = document.createElement("a");
       link.href = encodeURI(csvContent);
@@ -688,7 +763,7 @@ const [isAiLoading, setIsAiLoading] = useState(false);
         <KPICard title="Total CapEx" value={formatINR(kpiData.totalCapex)} icon={<DollarSign className="text-amber-400" />} />
         <KPICard title="Upfront Equity" value={formatINR(kpiData.equityRequired)} icon={<Landmark className="text-emerald-400" />} highlight />
         <KPICard title="Equity Payback" value={`${kpiData.paybackYear} Yrs`} icon={<TrendingUp className="text-cyan-400" />} />
-        <KPICard title="Leveraged IRR" value={`${kpiData.leveragedIrr}%`} icon={<BarChart3 className="text-indigo-400" />} highlight />
+        <KPICard title="Leveraged IRR" value={kpiData.leveragedIrr === "N/A" ? "N/A" : `${kpiData.leveragedIrr}%`} icon={<BarChart3 className="text-indigo-400" />} highlight />
         <KPICard title="Net Present Value" value={formatINR(kpiData.npv)} icon={<Calculator className="text-pink-400" />} className="col-span-2 lg:col-span-1" />
       </div>
 
@@ -709,7 +784,7 @@ const [isAiLoading, setIsAiLoading] = useState(false);
               <AnimatePresence mode="wait">
                 {activeTab === 'solar' && (
                   <motion.div key="solar" initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 10 }} className="space-y-6">
-                    <SliderControl label="System Size (kW)" value={kW} min={50} max={5000} step={50} onChange={(v: number) => setKW(clamp(v, 1, 100000))} highlight />
+                    <SliderControl label="System Size (kW)" value={kW} min={systemSizeSliderMin} max={5000} step={systemSizeSliderStep} onChange={(v: number) => setKW(clamp(v, 1, 100000))} highlight />
                     <SliderControl label="Active Sun Hours" value={hoursPerDay} min={2} max={8} step={0.1} onChange={(v: number) => setHoursPerDay(clamp(v, 0, 24))} />
                     <SliderControl label="Base Tariff (₹/kWh)" value={pricePerKwh} min={0.5} max={100} step={0.1} onChange={(v: number) => setPricePerKwh(clamp(v, 0.01, 1000))} />
                     <SliderControl label="Tariff Escalation (YoY)" value={tariffEscalation} min={0} max={0.10} step={0.005} onChange={(v: number) => setTariffEscalation(clamp(v, 0, 1))} isPercent />
@@ -755,11 +830,10 @@ const [isAiLoading, setIsAiLoading] = useState(false);
           {/* Main Chart */}
           <div className="bg-slate-900/60 border border-slate-800 rounded-3xl p-6 md:p-8 backdrop-blur-xl shadow-2xl h-[400px] flex flex-col relative overflow-hidden">
             <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 gap-2 relative z-10">
-              <h3 className="text-xl font-bold">10-Year Post-Tax Cash Flow</h3>
+              <h3 className="text-xl font-bold">{MODEL_YEARS}-Year Post-Tax Cash Flow</h3>
               <div className="flex flex-wrap gap-3 bg-slate-950/80 px-4 py-2 rounded-full border border-slate-800 text-[10px] font-bold uppercase tracking-wider">
                 <span className="flex items-center gap-1"><div className="w-2 h-2 rounded bg-emerald-500" /> Solar</span>
                 <span className="flex items-center gap-1"><div className="w-2 h-2 rounded bg-indigo-500" /> Arbitrage</span>
-                {enableAD === 1 && <span className="flex items-center gap-1"><div className="w-2 h-2 rounded bg-fuchsia-500" /> Tax Shield</span>}
                 <span className="flex items-center gap-1"><div className="w-2 h-2 rounded bg-red-500" /> Debt Serv.</span>
                 <span className="flex items-center gap-1"><div className="w-3 h-1 rounded-full bg-cyan-400" /> Cum. Net</span>
               </div>
@@ -772,12 +846,11 @@ const [isAiLoading, setIsAiLoading] = useState(false);
                   <XAxis dataKey="year" stroke="#64748b" fontSize={12} tickLine={false} axisLine={false} />
                   <YAxis yAxisId="left" stroke="#64748b" fontSize={12} tickLine={false} axisLine={false} tickFormatter={(val) => `₹${(val / 100000).toFixed(0)}L`} />
                   <YAxis yAxisId="right" orientation="right" stroke="#22d3ee" fontSize={12} tickLine={false} axisLine={false} tickFormatter={(val) => `₹${(val / 100000).toFixed(0)}L`} />
-                  <RechartsTooltip content={<CustomTooltip showRec={enableRecs === 1} showTax={enableAD === 1} />} />
+                  <RechartsTooltip content={<CustomTooltip showRec={enableRecs === 1} />} />
 
                   <Bar yAxisId="left" dataKey="solarRev" stackId="rev" fill="#10b981" />
                   <Bar yAxisId="left" dataKey="storageRev" stackId="rev" fill="#6366f1" />
                   {enableRecs === 1 && <Bar yAxisId="left" dataKey="recRev" stackId="rev" fill="#86efac" />}
-                  {enableAD === 1 && <Bar yAxisId="left" dataKey="taxShield" stackId="rev" fill="#d946ef" radius={[4, 4, 0, 0]} />}
 
                   <Bar yAxisId="left" dataKey="debtService" fill="#ef4444" radius={[4, 4, 0, 0]} barSize={10} />
 
@@ -855,7 +928,6 @@ const [isAiLoading, setIsAiLoading] = useState(false);
                 <th className="px-4 py-4 text-emerald-400/70">Solar Rev</th>
                 <th className="px-4 py-4 text-indigo-400/70">Store Rev</th>
                 {enableRecs === 1 && <th className="px-4 py-4 text-green-300/70">REC Rev</th>}
-                <th className="px-4 py-4 text-fuchsia-400/70">Tax Shield</th>
                 <th className="px-4 py-4 text-red-500/70 font-bold">Debt Serv.</th>
                 <th className="px-4 py-4 text-slate-200">Net Cash Flow</th>
                 <th className="px-4 py-4 rounded-tr-lg text-cyan-400 font-bold">Cum. Cash</th>
@@ -870,7 +942,6 @@ const [isAiLoading, setIsAiLoading] = useState(false);
                   <td className="px-4 py-3 text-emerald-400 font-mono">{formatCompact(row.solarRev)}</td>
                   <td className="px-4 py-3 text-indigo-400 font-mono">{formatCompact(row.storageRev)}</td>
                   {enableRecs === 1 && <td className="px-4 py-3 text-green-300 font-mono">{formatCompact(row.recRev)}</td>}
-                  <td className="px-4 py-3 text-fuchsia-400 font-mono">+{formatCompact(row.taxShield)}</td>
                   <td className="px-4 py-3 text-red-500 font-mono">-{formatCompact(row.debtService)}</td>
                   <td className="px-4 py-3 font-medium text-slate-200 font-mono">{formatINR(row.netCashFlow)}</td>
                   <td className={`px-4 py-3 font-bold font-mono ${row.cumulativeCashFlow >= 0 ? "text-cyan-400" : "text-slate-500"}`}>
@@ -925,7 +996,7 @@ const TabButton = React.memo(function TabButton({ active, onClick, icon, label }
   );
 });
 
-function CustomTooltipInner({ active, payload, label, showRec, showTax }: any) {
+function CustomTooltipInner({ active, payload, label, showRec }: any) {
   if (active && payload && payload.length) {
     // Recharts payload shape can contain entries with value in .value or .payload
     const findVal = (key: string) => {
@@ -939,7 +1010,6 @@ function CustomTooltipInner({ active, payload, label, showRec, showTax }: any) {
     const solarVal = findVal("solarRev");
     const storageVal = findVal("storageRev");
     const recVal = findVal("recRev");
-    const taxVal = findVal("taxShield");
     const debtVal = findVal("debtService");
     const cumVal = findVal("cumulativeCashFlow") || (payload[payload.length - 1] && (payload[payload.length - 1].payload?.cumulativeCashFlow ?? 0)) || 0;
 
@@ -949,7 +1019,6 @@ function CustomTooltipInner({ active, payload, label, showRec, showTax }: any) {
         <div className="flex justify-between text-sm items-center"><span className="text-emerald-400 flex items-center gap-1.5"><Zap size={12} /> Solar:</span><span className="font-mono">{formatINR(solarVal)}</span></div>
         <div className="flex justify-between text-sm items-center"><span className="text-indigo-400 flex items-center gap-1.5"><BatteryMedium size={12} /> Arbitrage:</span><span className="font-mono">{formatINR(storageVal)}</span></div>
         {showRec && <div className="flex justify-between text-sm items-center"><span className="text-green-300 flex items-center gap-1.5"><Leaf size={12} /> REC Credit:</span><span className="font-mono">{formatINR(recVal)}</span></div>}
-        {showTax && <div className="flex justify-between text-sm items-center"><span className="text-fuchsia-400 flex items-center gap-1.5"><Landmark size={12} /> Tax Shield:</span><span className="font-mono">{formatINR(taxVal)}</span></div>}
         <div className="flex justify-between text-sm items-center border-t border-slate-800/50 pt-2"><span className="text-red-400 flex items-center gap-1.5"><Coins size={12} /> Debt Serv:</span><span className="font-mono text-red-400">-{formatINR(debtVal)}</span></div>
         <div className="flex justify-between text-sm items-center border-t border-slate-800 pt-2 mt-1"><span className="text-cyan-400 font-bold text-xs uppercase">Cumulative Net:</span><span className="font-mono font-black text-cyan-400">{formatINR(cumVal)}</span></div>
       </div>

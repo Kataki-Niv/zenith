@@ -540,7 +540,7 @@ export default function GridGuardian() {
                     </span>
                     <span className="text-xs leading-relaxed text-emerald-100/60">
                       {isRunning
-                        ? "AI is computing energy distribution"
+                        ? "Python/PuLP solver is computing energy distribution"
                         : isComplete
                           ? "Grid Balanced Successfully"
                           : "Balance energy across homes"}
@@ -674,7 +674,7 @@ export default function GridGuardian() {
                 {isRunning ? (
                   <div className="absolute left-1/2 top-5 z-20 -translate-x-1/2 rounded-full border border-emerald-300/20 bg-[#071815]/90 px-4 py-2 text-center shadow-[0_0_18px_rgba(16,185,129,0.22)]">
                     <p className="text-sm font-semibold text-emerald-200">
-                      AI optimizing energy flow...
+                      Deterministic solver optimizing energy flow...
                     </p>
                     <p className="text-xs text-emerald-100/55">
                       Balancing demand and supply...

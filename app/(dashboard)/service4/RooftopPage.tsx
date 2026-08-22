@@ -1,6 +1,12 @@
 "use client";
 
-import { calculateRooftopSolar } from "@/lib/rooftopSolarCalculations";
+import {
+  calculateCalibratedRooftopSizing,
+  ROOFTOP_CO2_KG_PER_KWH,
+  ROOFTOP_MODULE_FOOTPRINT_SQFT,
+  ROOFTOP_USABLE_ROOF_FACTOR,
+  type CalibratedRooftopSizingResult,
+} from "@/lib/rooftopSolarCalculations";
 import RooftopAnimations from "./RooftopAnimations";
 import React, {
   useState,
@@ -131,6 +137,7 @@ interface StoredProjectData {
   monthlyData: MonthlyEnergyPoint[];
   annualProduction: number | null;
   annualConsumption: number | null;
+  solarProductionPerKWDay: number | null;
 }
 interface RooftopMetrics {
   n:number;
@@ -140,6 +147,59 @@ interface RooftopMetrics {
   cost:number;
   pb:number;
   annualCo2Tons:number;
+}
+interface PixelPoint {
+  x: number;
+  y: number;
+}
+interface RooftopAnalysisResult {
+  success: boolean;
+  error?: string;
+  analysis?: {
+    framesRequested: number;
+    framesAnalyzed: number;
+    selectedFrameIndex: number;
+    selectedFrameTimeRatio?: number;
+    imageWidth: number;
+    imageHeight: number;
+    roofCandidate: {
+      boundaryPoints: PixelPoint[];
+      pixelArea: number;
+      boundingBox?: {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+      };
+      areaRatio?: number;
+      source?: string;
+    } | null;
+    selectedFrame?: {
+      mimeType: string;
+      width: number;
+      height: number;
+      dataUrl: string;
+    } | null;
+    confidence: number;
+    consistencyScore: number;
+    warnings: string[];
+    limitations: string[];
+  };
+}
+interface CalibrationResult {
+  calibration: {
+    pixelPointA: PixelPoint;
+    pixelPointB: PixelPoint;
+    pixelDistance: number;
+    realDistanceFeet: number;
+    pixelsPerFoot: number;
+    confidenceNote: string;
+    warnings: string[];
+  };
+  roofGeometry: {
+    pixelArea: number;
+    estimatedRoofAreaSqFt: number;
+  };
 }
 interface ChartTipEntry { color?:string; name?:string; value?:number|string; }
 interface ChartTipProps { active?:boolean; payload?:ChartTipEntry[]; label?:string|number; }
@@ -156,6 +216,7 @@ interface CameraPreset {
   position:[number,number,number];
   target:[number,number,number];
 }
+type SolarDataMode = "feasibility" | "independent";
 
 // --- Static Data ----------------------------------------------------------
 const HARDWARE: HardwareOption[] = [
@@ -181,6 +242,7 @@ const CORNER_ACCENTS: CornerAccent[] = [
 // ---------- DEMO / INDEPENDENT CONFIG ----------
 const DEMO_MODE = true;
 const SHOW_PRICING = false;
+const SERVICE1_TARIFF_PER_KWH = 8;
 
 const DEMO_PROJECT: StoredProjectData = {
   city: "Demo City",
@@ -202,6 +264,7 @@ const DEMO_PROJECT: StoredProjectData = {
   monthlyData: [],
   annualProduction: null,
   annualConsumption: 420 * 12,
+  solarProductionPerKWDay: null,
 };
 
 // Calibrated module-efficiency band based on Fraunhofer ISE commercial module data.
@@ -220,12 +283,12 @@ const RESIDENTIAL_MIN_KW = 2.5;
 const RESIDENTIAL_MIN_PANELS = 6;
 const RESIDENTIAL_MAX_PANELS = 18;
 const RESIDENTIAL_FALLBACK_MAX_PANELS = 14;
-const MODULE_FOOTPRINT_SQFT = 21;
-const RESIDENTIAL_USABLE_ROOF_FACTOR = 0.58;
+const MODULE_FOOTPRINT_SQFT = ROOFTOP_MODULE_FOOTPRINT_SQFT;
+const RESIDENTIAL_USABLE_ROOF_FACTOR = ROOFTOP_USABLE_ROOF_FACTOR;
 const WIRING_LOSS_FACTOR = 0.989;
 const INVERTER_LOSS_FACTOR = 0.975;
 const PANEL_DEGRADATION_RATE = 0.007;
-const CO2_PER_KWH_KG = 0.82;
+const CO2_PER_KWH_KG = ROOFTOP_CO2_KG_PER_KWH;
 const GROUND_ALBEDO = 0.2;
 const PANEL_COLUMNS = 6;
 const PANEL_X_STEP = 1.1;
@@ -328,21 +391,32 @@ const loadStoredProjectData = (): StoredProjectData | null => {
 
   const fsResult = parseJson(window.sessionStorage.getItem("fsResult"));
   const fsInput = parseJson(window.sessionStorage.getItem("fsInput"));
-  if (!fsResult && !fsInput) return null;
+  const service1Data = parseJson(window.localStorage.getItem("service1Data"));
+  if (!fsResult && !fsInput && !service1Data) return null;
 
   const locationResult = asRecord(getIn(fsResult, ["location"]));
   const locationInput = asRecord(getIn(fsInput, ["location"]));
+  const service1Results = asRecord(getIn(service1Data, ["results"]));
+  const service1Feasibility = asRecord(getIn(service1Data, ["feasibilityData"]));
+  const service1Location = asRecord(getIn(service1Feasibility, ["location"]));
+  const service1MonthlyBill = parseNumeric(getIn(service1Data, ["monthlyBill"]));
+  const service1SolarProductionPerKWDay =
+    parseNumeric(getIn(service1Feasibility, ["solarProductionPerKWDay"])) ??
+    parseNumeric(getIn(service1Results, ["solarProductionPerKWDay"]));
 
   const city =
     asString(getIn(locationResult, ["city"])) ??
     asString(getIn(locationInput, ["city"])) ??
+    asString(getIn(service1Location, ["city"])) ??
     asString(getIn(fsResult, ["city"])) ??
     asString(getIn(fsInput, ["city"])) ??
+    asString(getIn(service1Data, ["location"])) ??
     null;
 
   const state =
     asString(getIn(locationResult, ["state"])) ??
     asString(getIn(locationInput, ["state"])) ??
+    asString(getIn(service1Location, ["state"])) ??
     asString(getIn(fsResult, ["state"])) ??
     asString(getIn(fsInput, ["state"])) ??
     null;
@@ -352,6 +426,8 @@ const loadStoredProjectData = (): StoredProjectData | null => {
     parseNumeric(getIn(locationResult, ["lat"])) ??
     parseNumeric(getIn(locationInput, ["latitude"])) ??
     parseNumeric(getIn(locationInput, ["lat"])) ??
+    parseNumeric(getIn(service1Location, ["latitude"])) ??
+    parseNumeric(getIn(service1Location, ["lat"])) ??
     parseNumeric(getIn(fsResult, ["latitude"])) ??
     parseNumeric(getIn(fsResult, ["lat"])) ??
     parseNumeric(getIn(fsInput, ["latitude"])) ??
@@ -365,6 +441,9 @@ const loadStoredProjectData = (): StoredProjectData | null => {
     parseNumeric(getIn(locationInput, ["longitude"])) ??
     parseNumeric(getIn(locationInput, ["lng"])) ??
     parseNumeric(getIn(locationInput, ["lon"])) ??
+    parseNumeric(getIn(service1Location, ["longitude"])) ??
+    parseNumeric(getIn(service1Location, ["lng"])) ??
+    parseNumeric(getIn(service1Location, ["lon"])) ??
     parseNumeric(getIn(fsResult, ["longitude"])) ??
     parseNumeric(getIn(fsResult, ["lng"])) ??
     parseNumeric(getIn(fsResult, ["lon"])) ??
@@ -374,18 +453,29 @@ const loadStoredProjectData = (): StoredProjectData | null => {
     null;
 
   const monthlyData = parseMonthlyData(getIn(fsResult, ["monthlyData"]));
-  const annualProduction = sumField(monthlyData, "production");
-  const annualConsumption = sumField(monthlyData, "consumption");
+  const monthlyAnnualProduction = sumField(monthlyData, "production");
+  const monthlyAnnualConsumption = sumField(monthlyData, "consumption");
 
   const recommendedKW =
     parseNumeric(getIn(fsResult, ["recommendedKW"])) ??
     parseNumeric(getIn(fsResult, ["recommendedKw"])) ??
     parseNumeric(getIn(fsResult, ["actualKW"])) ??
-    parseNumeric(getIn(fsInput, ["recommendedKW"]));
+    parseNumeric(getIn(fsInput, ["recommendedKW"])) ??
+    parseNumeric(getIn(service1Results, ["systemSizeKW"]));
+
+  const service1AnnualProduction =
+    recommendedKW !== null && service1SolarProductionPerKWDay !== null
+      ? recommendedKW * service1SolarProductionPerKWDay * 365
+      : null;
+  const annualProduction = monthlyAnnualProduction ?? service1AnnualProduction;
+  const annualConsumption =
+    monthlyAnnualConsumption ??
+    (service1MonthlyBill !== null ? (service1MonthlyBill / SERVICE1_TARIFF_PER_KWH) * 12 : null);
 
   const annualSavings =
     parseNumeric(getIn(fsResult, ["annualSavings"])) ??
-    parseNumeric(getIn(fsInput, ["annualSavings"]));
+    parseNumeric(getIn(fsInput, ["annualSavings"])) ??
+    parseNumeric(getIn(service1Results, ["annualSavings"]));
 
   const impliedTariffBase = annualConsumption ?? annualProduction;
   const tariffRate =
@@ -398,6 +488,7 @@ const loadStoredProjectData = (): StoredProjectData | null => {
   const monthlyUsage =
     parseNumeric(getIn(fsResult, ["monthlyUsage"])) ??
     parseNumeric(getIn(fsInput, ["monthlyUsage"])) ??
+    (service1MonthlyBill !== null ? service1MonthlyBill / SERVICE1_TARIFF_PER_KWH : null) ??
     (annualConsumption !== null ? annualConsumption / 12 : null);
 
   const data: StoredProjectData = {
@@ -423,7 +514,8 @@ const loadStoredProjectData = (): StoredProjectData | null => {
       parseNumeric(getIn(fsInput, ["paybackYears"])),
     netCost:
       parseNumeric(getIn(fsResult, ["netCost"])) ??
-      parseNumeric(getIn(fsInput, ["netCost"])),
+      parseNumeric(getIn(fsInput, ["netCost"])) ??
+      parseNumeric(getIn(service1Results, ["installationCost"])),
     lifetimeSavings:
       parseNumeric(getIn(fsResult, ["lifetimeSavings"])) ??
       parseNumeric(getIn(fsInput, ["lifetimeSavings"])),
@@ -437,6 +529,7 @@ const loadStoredProjectData = (): StoredProjectData | null => {
     monthlyData,
     annualProduction,
     annualConsumption,
+    solarProductionPerKWDay: service1SolarProductionPerKWDay,
   };
 
   const hasSignal =
@@ -444,7 +537,8 @@ const loadStoredProjectData = (): StoredProjectData | null => {
     data.annualSavings !== null ||
     data.monthlyData.length > 0 ||
     data.city !== null ||
-    data.monthlyUsage !== null;
+    data.monthlyUsage !== null ||
+    data.solarProductionPerKWDay !== null;
 
   return hasSignal ? data : null;
 };
@@ -2093,46 +2187,206 @@ const CTABeam = React.memo(()=>(
 ));
 CTABeam.displayName="CTABeam";
 
-async function extractFrame(videoFile: File): Promise<string> {
-  return new Promise((resolve) => {
-    const video = document.createElement("video");
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d")!;
+async function analyzeRooftopVideo(videoFile: File) {
+  const formData = new FormData();
+  formData.append("video", videoFile);
 
-    video.src = URL.createObjectURL(videoFile);
-
-    video.onloadeddata = () => {
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-
-      ctx.drawImage(video, 0, 0);
-
-      const base64 = canvas
-        .toDataURL("image/jpeg")
-        .replace(/^data:image\/jpeg;base64,/, "");
-
-      resolve(base64);
-    };
-  });
-}
-
-async function analyzeRooftop(frame: string) {
-  const res = await fetch("/api/rooftop-vision", {
+  const res = await fetch("/api/rooftop-analyze", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ image: frame }),
+    body: formData,
   });
 
   const data = await res.json();
 
-  try {
-    return JSON.parse(data.text);
-  } catch {
-    return null;
+  if (!res.ok) {
+    throw new Error(data.error || "Rooftop video analysis failed.");
   }
+
+  return data as RooftopAnalysisResult;
 }
+
+const pixelDistance = (a: PixelPoint, b: PixelPoint): number =>
+  Math.hypot(a.x - b.x, a.y - b.y);
+
+const pointInPolygon = (point: PixelPoint, polygon: PixelPoint[]): boolean => {
+  if (polygon.length < 3) return false;
+
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const pi = polygon[i];
+    const pj = polygon[j];
+    const intersects =
+      pi.y > point.y !== pj.y > point.y &&
+      point.x < ((pj.x - pi.x) * (point.y - pi.y)) / (pj.y - pi.y) + pi.x;
+
+    if (intersects) {
+      inside = !inside;
+    }
+  }
+
+  return inside;
+};
+
+const CalibrationPanel = React.memo(function CalibrationPanel({
+  analysis,
+  points,
+  realDistanceFeet,
+  result,
+  error,
+  onImageClick,
+  onDistanceChange,
+  onClear,
+  onConfirm,
+}: {
+  analysis: RooftopAnalysisResult;
+  points: PixelPoint[];
+  realDistanceFeet: string;
+  result: CalibrationResult | null;
+  error: string;
+  onImageClick: (event: React.MouseEvent<HTMLDivElement>) => void;
+  onDistanceChange: (value: string) => void;
+  onClear: () => void;
+  onConfirm: () => void;
+}) {
+  const data = analysis.analysis;
+  const frame = data?.selectedFrame;
+  const candidate = data?.roofCandidate;
+
+  if (!analysis.success || !data || !frame || !candidate) {
+    return (
+      <motion.div variants={fadeUp} style={{...cs,padding:"18px"}}>
+        <p style={{fontSize:"13px",fontWeight:700,color:T.text}}>Calibration</p>
+        <p style={{fontSize:"11px",color:T.textMid,marginTop:"6px",lineHeight:1.6}}>
+          Calibration is unavailable because the OpenCV analysis did not return a valid roof frame and polygon.
+        </p>
+      </motion.div>
+    );
+  }
+
+  const polygonPoints = candidate.boundaryPoints.map((point) => `${point.x},${point.y}`).join(" ");
+  const currentPixelDistance =
+    points.length === 2 ? pixelDistance(points[0], points[1]) : null;
+
+  return (
+    <motion.div variants={fadeUp} style={{...cs,padding:"18px",boxShadow:"0 4px 24px rgba(0,0,0,0.3)"}}>
+      <div style={{display:"flex",justifyContent:"space-between",gap:"12px",alignItems:"flex-start",marginBottom:"14px",flexWrap:"wrap"}}>
+        <div>
+          <p style={{fontSize:"13px",fontWeight:700,color:T.text}}>Roof Area Calibration</p>
+          <p style={{fontSize:"10px",color:T.textDim,marginTop:"3px"}}>
+            Click two points on a known roof distance, then enter that real distance in feet.
+          </p>
+        </div>
+        <div style={{fontFamily:"monospace",fontSize:"10px",color:T.teal}}>
+          confidence {(data.confidence * 100).toFixed(0)}% · frame {data.selectedFrameIndex}
+        </div>
+      </div>
+
+      <div style={{display:"grid",gridTemplateColumns:"minmax(0,1.35fr) minmax(260px,0.65fr)",gap:"16px",alignItems:"start"}}>
+        <div
+          onClick={onImageClick}
+          role="button"
+          tabIndex={0}
+          aria-label="Select calibration points on analyzed rooftop frame"
+          style={{position:"relative",width:"100%",cursor:"crosshair",borderRadius:"12px",overflow:"hidden",border:`1px solid ${T.tealBorder}`,background:"rgba(0,0,0,0.35)"}}
+        >
+          <img
+            src={frame.dataUrl}
+            alt="Selected rooftop analysis frame"
+            style={{display:"block",width:"100%",height:"auto"}}
+          />
+          <svg
+            viewBox={`0 0 ${data.imageWidth} ${data.imageHeight}`}
+            preserveAspectRatio="none"
+            style={{position:"absolute",inset:0,width:"100%",height:"100%",pointerEvents:"none"}}
+          >
+            <polygon
+              points={polygonPoints}
+              fill="rgba(0,212,170,0.14)"
+              stroke={T.teal}
+              strokeWidth={Math.max(data.imageWidth, data.imageHeight) / 220}
+            />
+            {points.map((point, index) => (
+              <g key={index}>
+                <circle cx={point.x} cy={point.y} r={Math.max(data.imageWidth, data.imageHeight) / 90} fill={index === 0 ? T.amber : T.green} stroke="#fff" strokeWidth="2" />
+                <text x={point.x + 10} y={point.y - 10} fill="#fff" fontSize={Math.max(data.imageWidth, data.imageHeight) / 35} fontFamily="monospace">
+                  {index === 0 ? "A" : "B"}
+                </text>
+              </g>
+            ))}
+            {points.length === 2 && (
+              <line
+                x1={points[0].x}
+                y1={points[0].y}
+                x2={points[1].x}
+                y2={points[1].y}
+                stroke="#f59e0b"
+                strokeWidth={Math.max(data.imageWidth, data.imageHeight) / 180}
+                strokeDasharray="10 8"
+              />
+            )}
+          </svg>
+        </div>
+
+        <div style={{display:"grid",gap:"12px"}}>
+          <div style={{padding:"12px",borderRadius:"10px",border:`1px solid ${T.border}`,background:"rgba(255,255,255,0.03)"}}>
+            <p style={{fontSize:"9px",color:T.textDim,textTransform:"uppercase",letterSpacing:"0.07em"}}>Detected roof pixel area</p>
+            <p style={{fontSize:"20px",fontWeight:900,color:T.text,marginTop:"3px"}}>{Math.round(candidate.pixelArea).toLocaleString("en-IN")} px²</p>
+          </div>
+
+          <div style={{padding:"12px",borderRadius:"10px",border:`1px solid ${T.border}`,background:"rgba(255,255,255,0.03)"}}>
+            <p style={{fontSize:"9px",color:T.textDim,textTransform:"uppercase",letterSpacing:"0.07em"}}>Selected pixel distance</p>
+            <p style={{fontSize:"20px",fontWeight:900,color:T.text,marginTop:"3px"}}>
+              {currentPixelDistance ? `${currentPixelDistance.toFixed(1)} px` : "Select A and B"}
+            </p>
+          </div>
+
+          <label style={{display:"grid",gap:"6px"}}>
+            <span style={{fontSize:"10px",fontWeight:700,color:T.textMid,textTransform:"uppercase",letterSpacing:"0.07em"}}>Real-world distance (feet)</span>
+            <input
+              type="number"
+              min="0"
+              step="0.1"
+              value={realDistanceFeet}
+              onChange={(event)=>onDistanceChange(event.target.value)}
+              placeholder="e.g. 30"
+              style={{width:"100%",borderRadius:"10px",border:`1px solid ${T.borderHi}`,background:"rgba(0,0,0,0.28)",color:T.text,padding:"11px 12px",outline:"none"}}
+            />
+          </label>
+
+          {error && (
+            <p style={{fontSize:"11px",color:"#fca5a5",lineHeight:1.5}}>{error}</p>
+          )}
+
+          {result && (
+            <div style={{padding:"13px",borderRadius:"10px",border:`1px solid ${T.tealBorder}`,background:T.tealDim}}>
+              <p style={{fontSize:"9px",color:T.teal,textTransform:"uppercase",letterSpacing:"0.07em"}}>Estimated roof area</p>
+              <p style={{fontSize:"26px",fontWeight:900,color:T.text,marginTop:"2px"}}>
+                {Math.round(result.roofGeometry.estimatedRoofAreaSqFt).toLocaleString("en-IN")} sq ft
+              </p>
+              <p style={{fontSize:"10px",color:T.textMid,lineHeight:1.5,marginTop:"6px"}}>
+                Estimated from OpenCV polygon area and your calibration distance. This is not survey-grade.
+              </p>
+              {result.calibration.warnings.length > 0 && (
+                <p style={{fontSize:"10px",color:T.amber,lineHeight:1.5,marginTop:"6px"}}>
+                  {result.calibration.warnings.join(" ")}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div style={{display:"flex",gap:"8px",flexWrap:"wrap"}}>
+            <button onClick={onConfirm} style={{padding:"10px 16px",borderRadius:"10px",border:"none",background:T.green,color:"#fff",fontWeight:800,cursor:"pointer"}}>
+              Confirm Calibration
+            </button>
+            <button onClick={onClear} style={{padding:"10px 16px",borderRadius:"10px",border:`1px solid ${T.borderHi}`,background:"rgba(255,255,255,0.04)",color:T.text,fontWeight:700,cursor:"pointer"}}>
+              Clear Points
+            </button>
+          </div>
+        </div>
+      </div>
+    </motion.div>
+  );
+});
 
 // ===========================================================================
 // MAIN PAGE
@@ -2154,8 +2408,14 @@ export default function RooftopPage() {
   const [finHov,    setFinHov]    = useState<number|null>(null);
   const [ctaBtnHov, setCtaBtnHov] = useState(false);
   const [projectData,setProjectData] = useState<StoredProjectData|null>(DEMO_MODE ? DEMO_PROJECT : null);
+  const [solarDataMode,setSolarDataMode] = useState<SolarDataMode>("independent");
   const [starsCount,setStarsCount] = useState(500);
   const [generating,setGenerating] = useState(false);
+  const [rooftopAnalysis,setRooftopAnalysis] = useState<RooftopAnalysisResult|null>(null);
+  const [calibrationPoints,setCalibrationPoints] = useState<PixelPoint[]>([]);
+  const [calibrationDistanceFeet,setCalibrationDistanceFeet] = useState("");
+  const [calibrationResult,setCalibrationResult] = useState<CalibrationResult|null>(null);
+  const [calibrationError,setCalibrationError] = useState("");
 
   const fileRef = useRef<HTMLInputElement>(null);
   const ivRef   = useRef<ReturnType<typeof setInterval>|null>(null);
@@ -2163,6 +2423,7 @@ export default function RooftopPage() {
   useEffect(()=>{
     const stored = loadStoredProjectData();
     setProjectData(stored ?? (DEMO_MODE ? DEMO_PROJECT : null));
+    setSolarDataMode(stored?.solarProductionPerKWDay && stored.solarProductionPerKWDay > 0 ? "feasibility" : "independent");
   },[]);
 
   useEffect(()=>{
@@ -2190,6 +2451,27 @@ export default function RooftopPage() {
   },[]);
 
   const curHW = useMemo(()=>HARDWARE.find(h=>h.id===hw) ?? HARDWARE[1],[hw]);
+  const service1SolarProductionPerKWDay = useMemo(
+    ()=>projectData?.solarProductionPerKWDay && projectData.solarProductionPerKWDay > 0
+      ? projectData.solarProductionPerKWDay
+      : null,
+    [projectData]
+  );
+  const hasService1SolarData = service1SolarProductionPerKWDay !== null;
+  const selectedSolarProductionPerKWDay = solarDataMode === "feasibility"
+    ? service1SolarProductionPerKWDay
+    : null;
+  const calibratedSizing = useMemo<CalibratedRooftopSizingResult | null>(
+    ()=>calibrationResult
+      ? calculateCalibratedRooftopSizing({
+          estimatedRoofAreaSqFt: calibrationResult.roofGeometry.estimatedRoofAreaSqFt,
+          selectedPanelWattage: curHW.wattage,
+          solarProductionPerKWDay: selectedSolarProductionPerKWDay,
+          annualConsumptionKWh: projectData?.annualConsumption ?? null,
+        })
+      : null,
+    [calibrationResult,curHW.wattage,projectData,selectedSolarProductionPerKWDay]
+  );
   const curSite = useMemo(
     ()=>createSiteFromProject(projectData),
     [projectData]
@@ -2199,13 +2481,19 @@ export default function RooftopPage() {
     [curSite.type]
   );
   const desiredKw = useMemo(()=>{
+    if (calibratedSizing) {
+      return calibratedSizing.systemCapacityKW;
+    }
     const raw = projectData?.recommendedKW ?? RESIDENTIAL_DEFAULT_KW;
     return residentialSite
       ? clamp(raw, RESIDENTIAL_MIN_KW, RESIDENTIAL_MAX_KW)
       : raw;
-  },[projectData,residentialSite]);
+  },[calibratedSizing,projectData,residentialSite]);
   const panelTarget = useMemo(
     ()=>{
+      if (calibratedSizing) {
+        return calibratedSizing.panelCount;
+      }
       if (residentialSite) {
         return feasibleResidentialPanelCount(
           desiredKw,
@@ -2215,7 +2503,7 @@ export default function RooftopPage() {
       }
       return Math.round(clamp((desiredKw * 1000) / curHW.wattage, 12, 48));
     },
-    [curHW.wattage,desiredKw,projectData,residentialSite]
+    [calibratedSizing,curHW.wattage,desiredKw,projectData,residentialSite]
   );
   const siteLatitude = useMemo(
     ()=>projectData?.latitude ?? DEFAULT_SITE_LATITUDE,
@@ -2247,11 +2535,11 @@ export default function RooftopPage() {
   );
   const metrics   = useMemo<RooftopMetrics>(()=>{
     const n=panelTarget;
-    const kw=(curHW.wattage*n)/1000;
-    const yieldPerKw = projectData?.annualProduction && projectData?.recommendedKW && projectData.recommendedKW > 0
-      ? projectData.annualProduction / projectData.recommendedKW
+    const kw=calibratedSizing?.systemCapacityKW ?? (curHW.wattage*n)/1000;
+    const yieldPerKw = selectedSolarProductionPerKWDay
+      ? selectedSolarProductionPerKWDay * 365
       : 1450;
-    const kwh=Math.max(1,Math.round(kw*yieldPerKw));
+    const kwh=calibratedSizing?.annualProductionKWh ?? Math.max(1,Math.round(kw*yieldPerKw));
     let sav = 0;
     let cost = 0;
     let pb = 0;
@@ -2271,16 +2559,16 @@ export default function RooftopPage() {
       cost = Math.round(kw*capexPerKw*efficiencyPremium);
       pb = sav>0?+(cost/sav).toFixed(1):0;
     }
-    const annualCo2Tons=+((kwh * CO2_PER_KWH_KG)/1000).toFixed(3);
+    const annualCo2Tons=calibratedSizing?.annualCo2Tons ?? +((kwh * CO2_PER_KWH_KG)/1000).toFixed(3);
     return {n,kw,kwh,sav,cost,pb,annualCo2Tons};
-  },[panelTarget,curHW,projectData]);
+  },[calibratedSizing,panelTarget,curHW,projectData,selectedSolarProductionPerKWDay]);
   const annualConsumption = useMemo(
-    ()=>projectData?.annualConsumption ?? Math.round(metrics.kwh * 1.1),
-    [projectData,metrics.kwh]
+    ()=>calibratedSizing?.annualConsumptionKWh ?? projectData?.annualConsumption ?? Math.round(metrics.kwh * 1.1),
+    [calibratedSizing,projectData,metrics.kwh]
   );
   const annualCoveragePct = useMemo(
-    ()=>annualConsumption > 0 ? +((metrics.kwh / annualConsumption) * 100).toFixed(1) : 0,
-    [annualConsumption,metrics.kwh]
+    ()=>calibratedSizing?.energyCoveragePercent ?? (annualConsumption > 0 ? +((metrics.kwh / annualConsumption) * 100).toFixed(1) : 0),
+    [annualConsumption,calibratedSizing,metrics.kwh]
   );
   const annualSurplusKwh = useMemo(
     ()=>Math.max(metrics.kwh - annualConsumption, 0),
@@ -2512,29 +2800,106 @@ export default function RooftopPage() {
   },[scanning]);
   useEffect(()=>{if(scanning&&phase>=1)setBbox(true);},[scanning,phase]);
 
+  const clearCalibration = useCallback(()=>{
+    setCalibrationPoints([]);
+    setCalibrationResult(null);
+    setCalibrationError("");
+  },[]);
+
+  const handleCalibrationImageClick = useCallback((event: React.MouseEvent<HTMLDivElement>)=>{
+    const data = rooftopAnalysis?.analysis;
+    if (!data?.selectedFrame || data.imageWidth <= 0 || data.imageHeight <= 0) return;
+
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const x = clamp(((event.clientX - rect.left) / rect.width) * data.imageWidth, 0, data.imageWidth);
+    const y = clamp(((event.clientY - rect.top) / rect.height) * data.imageHeight, 0, data.imageHeight);
+    const point = {x:Number(x.toFixed(2)),y:Number(y.toFixed(2))};
+
+    setCalibrationPoints((current)=>current.length >= 2 ? [point] : [...current,point]);
+    setCalibrationResult(null);
+    setCalibrationError("");
+  },[rooftopAnalysis]);
+
+  const handleConfirmCalibration = useCallback(()=>{
+    const data = rooftopAnalysis?.analysis;
+    const candidate = data?.roofCandidate;
+
+    if (!data?.selectedFrame || !candidate || candidate.boundaryPoints.length < 3 || candidate.pixelArea <= 0) {
+      setCalibrationError("A valid OpenCV roof polygon is required before calibration.");
+      return;
+    }
+
+    if (calibrationPoints.length !== 2) {
+      setCalibrationError("Select exactly two calibration points on the analyzed frame.");
+      return;
+    }
+
+    const realDistance = Number(calibrationDistanceFeet);
+    if (!Number.isFinite(realDistance) || realDistance <= 0) {
+      setCalibrationError("Enter a positive real-world distance in feet.");
+      return;
+    }
+
+    const distancePx = pixelDistance(calibrationPoints[0], calibrationPoints[1]);
+    if (!Number.isFinite(distancePx) || distancePx <= 0) {
+      setCalibrationError("Selected calibration points must have a measurable pixel distance.");
+      return;
+    }
+    if (distancePx < 10) {
+      setCalibrationError("Selected points are too close together for a reliable calibration.");
+      return;
+    }
+
+    const warnings: string[] = [];
+    const imageDiagonal = Math.hypot(data.imageWidth, data.imageHeight);
+    if (distancePx < imageDiagonal * 0.05) {
+      warnings.push("Calibration distance is short relative to the image, so area accuracy may be sensitive.");
+    }
+
+    const pointAOnRoof = pointInPolygon(calibrationPoints[0], candidate.boundaryPoints);
+    const pointBOnRoof = pointInPolygon(calibrationPoints[1], candidate.boundaryPoints);
+    if (!pointAOnRoof || !pointBOnRoof) {
+      warnings.push("One or both calibration points appear outside the detected roof boundary.");
+    }
+
+    const pixelsPerFoot = distancePx / realDistance;
+    const estimatedRoofAreaSqFt = candidate.pixelArea / (pixelsPerFoot * pixelsPerFoot);
+
+    setCalibrationResult({
+      calibration: {
+        pixelPointA: calibrationPoints[0],
+        pixelPointB: calibrationPoints[1],
+        pixelDistance: Number(distancePx.toFixed(4)),
+        realDistanceFeet: Number(realDistance.toFixed(4)),
+        pixelsPerFoot: Number(pixelsPerFoot.toFixed(4)),
+        confidenceNote: "Estimated roof area based on OpenCV geometry and user-provided calibration.",
+        warnings,
+      },
+      roofGeometry: {
+        pixelArea: Number(candidate.pixelArea.toFixed(2)),
+        estimatedRoofAreaSqFt: Number(estimatedRoofAreaSqFt.toFixed(2)),
+      },
+    });
+    setCalibrationError("");
+  },[calibrationDistanceFeet,calibrationPoints,rooftopAnalysis]);
+
   const startScan=useCallback(async ()=>{
     if (!video) return;
-    // --- AI rooftop analysis ---
-// --- AI rooftop analysis ---
-try {
-  const frame = await extractFrame(video);
-  const ai = await analyzeRooftop(frame);
-  console.log("Gemini result:", ai);
-
-  if (ai) {
-    setProjectData((prev) => {
-      if (!prev) return prev;
-
-      return {
-        ...prev,
-        roofAreaSqFt: ai.roofAreaSqFt ?? prev.roofAreaSqFt,
-        recommendedKW: 12,
-      };
-    });
-  }
-} catch (err) {
-  console.log("AI rooftop analysis failed", err);
-}
+    setRooftopAnalysis(null);
+    setCalibrationPoints([]);
+    setCalibrationDistanceFeet("");
+    setCalibrationResult(null);
+    setCalibrationError("");
+    try {
+      const analysis = await analyzeRooftopVideo(video);
+      setRooftopAnalysis(analysis);
+      console.log("OpenCV rooftop analysis:", analysis);
+    } catch (err) {
+      setCalibrationError(err instanceof Error ? err.message : "OpenCV rooftop analysis failed.");
+      console.log("OpenCV rooftop analysis failed", err);
+    }
     if(ivRef.current)clearInterval(ivRef.current);
     setScanning(true);setProgress(0);setDone(false);setPhase(0);setPhasePct(0);setBbox(false);
     const total=PHASES.reduce((s,p)=>s+p.duration,0);
@@ -2568,6 +2933,11 @@ try {
     setScanY(0);
     setBbox(false);
     setDragOver(false);
+    setRooftopAnalysis(null);
+    setCalibrationPoints([]);
+    setCalibrationDistanceFeet("");
+    setCalibrationResult(null);
+    setCalibrationError("");
   },[]);
 
   const handleFile=useCallback((f:File)=>{reset();setVideo(f);},[reset]);
@@ -2633,13 +3003,13 @@ try {
       ];
     }
     return [
-      {label:"Annual Production",  value:`${metrics.kwh.toLocaleString("en-IN")} kWh`, sub:"Estimated yearly generation", icon:<TrendingUp size={15}/>, iconColor:T.teal,   iconBg:T.tealDim,   topAccent:`linear-gradient(90deg,${T.teal},${T.blue})`},
+      {label:"Annual Production",  value:`${metrics.kwh.toLocaleString("en-IN")} kWh`, sub:calibratedSizing ? "Calibrated rooftop generation" : "Estimated yearly generation", icon:<TrendingUp size={15}/>, iconColor:T.teal,   iconBg:T.tealDim,   topAccent:`linear-gradient(90deg,${T.teal},${T.blue})`},
       {label:"System Capacity",    value:`${metrics.kw.toFixed(1)} kW`,                sub:`${metrics.n} modules`,         icon:<Zap size={15}/>,        iconColor:T.amber,  iconBg:T.amberDim},
-      {label:"Energy Coverage",    value:`${annualCoveragePct}%`,                        sub:annualCoveragePct > 100 ? `Exceeds demand by ${annualSurplusKwh.toLocaleString("en-IN")} kWh/yr` : "Annual demand coverage",      icon:<Clock size={15}/>,      iconColor:T.blue,   iconBg:T.blueDim},
+      {label:"Energy Coverage",    value:`${annualCoveragePct}%`,                        sub:annualSurplusKwh > 0 ? `Exceeds demand by ${annualSurplusKwh.toLocaleString("en-IN")} kWh/yr` : "Annual demand coverage",      icon:<Clock size={15}/>,      iconColor:T.blue,   iconBg:T.blueDim},
       {label:"Panel Efficiency",   value:`${curHW.efficiency}%`,                         sub:`${curHW.brand} ${curHW.model}`, icon:<BarChart3 size={15}/>, iconColor:T.purple, iconBg:T.purpleDim},
       {label:"CO2 Reduction",      value:`${annualCo2Display} t/yr`,    sub:"Estimated avoided emissions", icon:<Wind size={15}/>,       iconColor:T.pink,   iconBg:T.pinkDim},
     ];
-  },[annualCo2Display,annualCoveragePct,annualSurplusKwh,curHW,metrics]);
+  },[annualCo2Display,annualCoveragePct,annualSurplusKwh,calibratedSizing,curHW,metrics]);
 
   // =========================================================================
   return (
@@ -2698,7 +3068,7 @@ try {
                 initial={{opacity:0,y:20}} animate={{opacity:1,y:0}} transition={{duration:0.6,delay:0.35}}
                 style={{fontSize:"15px",color:T.textMid,lineHeight:1.7,maxWidth:"400px",margin:"0 0 28px"}}
               >
-                AI-powered geometry reconstruction, shadow simulation &amp; irradiance modelling for precise solar feasibility.
+                Computer-vision/OpenCV-assisted rooftop analysis for practical solar feasibility.
               </motion.p>
             </motion.div>
 
@@ -2736,6 +3106,97 @@ try {
               </div>
 
               <div style={{padding:"0 18px 18px"}}>
+                <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:"10px",marginBottom:"12px"}}>
+                  {([
+                    {
+                      mode: "feasibility" as const,
+                      icon: <Sun size={14}/>,
+                      title: "Use Solar Feasibility",
+                      subtitle: "LOCATION + NASA DATA",
+                      detail: hasService1SolarData
+                        ? `${service1SolarProductionPerKWDay?.toFixed(2)} kWh/kW/day detected`
+                        : "No feasibility data detected",
+                    },
+                    {
+                      mode: "independent" as const,
+                      icon: <Activity size={14}/>,
+                      title: "Independent Scan",
+                      subtitle: "STANDARD ASSUMPTIONS",
+                      detail: "Uses India-average fallback",
+                    },
+                  ]).map((option)=>{
+                    const active = solarDataMode === option.mode;
+                    const unavailable = option.mode === "feasibility" && !hasService1SolarData;
+                    const color = option.mode === "feasibility" ? T.teal : T.blue;
+
+                    return (
+                      <motion.button
+                        key={option.mode}
+                        type="button"
+                        onClick={()=>setSolarDataMode(option.mode)}
+                        whileHover={{y:-2,transition:SPRING}}
+                        whileTap={{scale:0.98}}
+                        aria-pressed={active}
+                        style={{
+                          position:"relative",
+                          display:"flex",
+                          alignItems:"center",
+                          gap:"10px",
+                          minWidth:0,
+                          textAlign:"left",
+                          padding:"11px 12px",
+                          borderRadius:"10px",
+                          background:active
+                            ? `linear-gradient(135deg,${color}16,rgba(255,255,255,0.035))`
+                            : "rgba(255,255,255,0.025)",
+                          border:`1px solid ${active ? color+"55" : T.border}`,
+                          color:T.text,
+                          cursor:"pointer",
+                          opacity:unavailable && !active ? 0.72 : 1,
+                          boxShadow:active ? `0 0 22px ${color}18` : "none",
+                          overflow:"hidden",
+                        }}
+                      >
+                        {active&&(
+                          <div style={{position:"absolute",top:0,left:0,right:0,height:"2px",background:`linear-gradient(90deg,${color},transparent)`}}/>
+                        )}
+                        <div style={{
+                          width:30,
+                          height:30,
+                          borderRadius:"9px",
+                          display:"flex",
+                          alignItems:"center",
+                          justifyContent:"center",
+                          flexShrink:0,
+                          color,
+                          background:active ? color+"18" : "rgba(255,255,255,0.04)",
+                          border:`1px solid ${active ? color+"44" : T.border}`,
+                        }}>
+                          {option.icon}
+                        </div>
+                        <div style={{minWidth:0,flex:1}}>
+                          <div style={{display:"flex",alignItems:"center",gap:"7px",minWidth:0}}>
+                            <p style={{fontSize:"12px",fontWeight:800,color:T.text,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>
+                              {option.title}
+                            </p>
+                            {active&&<Check size={12} color={color} style={{flexShrink:0}}/>}
+                          </div>
+                          <p style={{fontSize:"9px",fontWeight:700,color:active ? color : T.textDim,letterSpacing:"0.08em",textTransform:"uppercase",marginTop:"2px"}}>
+                            {option.subtitle}
+                          </p>
+                          <p style={{fontSize:"9px",color:unavailable ? T.amber : T.textDim,marginTop:"3px",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>
+                            {option.detail}
+                          </p>
+                        </div>
+                      </motion.button>
+                    );
+                  })}
+                </div>
+                {solarDataMode === "feasibility" && !hasService1SolarData && (
+                  <p style={{fontSize:"10px",color:T.amber,margin:"-4px 0 10px"}}>
+                    Feasibility data is unavailable, so production will fall back to Independent Scan assumptions.
+                  </p>
+                )}
                 <div
                   onDragOver={e=>{e.preventDefault();setDragOver(true);}}
                   onDragLeave={()=>setDragOver(false)} onDrop={onDrop}
@@ -2929,6 +3390,20 @@ try {
             </div>
           </motion.div>
 
+          {done&&rooftopAnalysis&&(
+            <CalibrationPanel
+              analysis={rooftopAnalysis}
+              points={calibrationPoints}
+              realDistanceFeet={calibrationDistanceFeet}
+              result={calibrationResult}
+              error={calibrationError}
+              onImageClick={handleCalibrationImageClick}
+              onDistanceChange={setCalibrationDistanceFeet}
+              onClear={clearCalibration}
+              onConfirm={handleConfirmCalibration}
+            />
+          )}
+
           {/* KPI Row */}
           <AnimatePresence>
             {done&&(
@@ -2984,6 +3459,15 @@ try {
                   {[
                     {l:"System",v:`${curHW.brand} ${curHW.model} x${metrics.n}`},
                     {l:"Total Capacity",v:`${metrics.kw.toFixed(1)} kW`},
+                    ...(calibratedSizing
+                      ? [
+                          {l:"Calibrated Roof",v:`${Math.round(calibratedSizing.estimatedRoofAreaSqFt).toLocaleString("en-IN")} sq ft`},
+                          {l:"Usable Solar Area",v:`${Math.round(calibratedSizing.usableRoofAreaSqFt).toLocaleString("en-IN")} sq ft`},
+                          {l:"Production Basis",v:calibratedSizing.solarProductionSource === "service1"
+                            ? `${calibratedSizing.solarProductionPerKWDay.toFixed(2)} kWh/kW/day`
+                            : "India avg fallback"},
+                        ]
+                      : []),
                     ...(SHOW_PRICING
                       ? [
                           {l:"Installed Cost",v:formatINR(metrics.cost)},
@@ -3198,10 +3682,10 @@ try {
                 ]
               : [
                   {title:"Energy Coverage",value:`${annualCoveragePct}%`,
-                    desc:annualCoveragePct > 100
+                    desc:annualSurplusKwh > 0
                       ? `System exceeds yearly demand by ${annualSurplusKwh.toLocaleString("en-IN")} kWh and can export surplus energy.`
                       : "Share of yearly demand estimated to be covered by rooftop generation.",
-                    icon:<Clock size={15}/>,color:T.teal,detail:annualCoveragePct > 100
+                    icon:<Clock size={15}/>,color:T.teal,detail:annualSurplusKwh > 0
                       ? `${annualSurplusKwh.toLocaleString("en-IN")} kWh annual surplus / export potential`
                       : `${annualConsumption.toLocaleString("en-IN")} kWh annual demand`},
                   {title:"Annual Generation",value:`${metrics.kwh.toLocaleString("en-IN")} kWh`,
@@ -3286,9 +3770,15 @@ try {
               <p style={{fontSize:"13px",color:T.textMid,margin:"0 0 4px"}}>Generated: {initialDate.toLocaleDateString("en-IN")}</p>
               <p style={{fontSize:"13px",color:T.textMid,margin:"0 0 4px"}}>Location: {curSite.name}</p>
               <p style={{fontSize:"13px",color:T.textMid,margin:"0"}}>System: {curHW.brand} {curHW.model} · {metrics.n} panels</p>
-              {annualCoveragePct > 100 && (
+              {annualSurplusKwh > 0 && (
                 <p style={{fontSize:"13px",color:T.teal,margin:"12px 0 0"}}>
                   System exceeds yearly demand by {annualSurplusKwh.toLocaleString("en-IN")} kWh and can export surplus energy.
+                </p>
+              )}
+              {calibratedSizing && (
+                <p style={{fontSize:"12px",color:T.textDim,margin:"12px 0 0",lineHeight:1.6}}>
+                  Calibrated roof area is estimated from the OpenCV roof polygon and user-provided distance.
+                  Usable solar area applies a {(calibratedSizing.usableRoofFactor * 100).toFixed(0)}% allowance for setbacks, access space, mounting gaps, and non-usable portions.
                 </p>
               )}
             </div>
@@ -3316,6 +3806,13 @@ try {
                   ["Panel Count", `${metrics.n}`],
                   ["Panel Efficiency", `${curHW.efficiency}%`],
                   ["Total Capacity", `${metrics.kw.toFixed(1)} kW`],
+                  ...(calibratedSizing
+                    ? [
+                        ["Estimated Roof Area", `${Math.round(calibratedSizing.estimatedRoofAreaSqFt).toLocaleString("en-IN")} sq ft`],
+                        ["Usable Solar Area", `${Math.round(calibratedSizing.usableRoofAreaSqFt).toLocaleString("en-IN")} sq ft`],
+                        ["Panel Area Assumption", `${calibratedSizing.panelAreaSqFt} sq ft/module`],
+                      ]
+                    : []),
                 ].map(([label,value])=>(
                   <div key={label} style={{display:"flex",justifyContent:"space-between",gap:"12px",padding:"7px 0",borderBottom:`1px solid ${T.border}`}}>
                     <span style={{fontSize:"12px",color:T.textDim}}>{label}</span>
@@ -3329,6 +3826,13 @@ try {
                 {[
                   ["Annual Demand", `${annualConsumption.toLocaleString("en-IN")} kWh`],
                   ["Annual Generation", `${metrics.kwh.toLocaleString("en-IN")} kWh`],
+                  ...(calibratedSizing
+                    ? [
+                        ["Solar Production Basis", calibratedSizing.solarProductionSource === "service1"
+                          ? `${calibratedSizing.solarProductionPerKWDay.toFixed(2)} kWh/kW/day from Service 1`
+                          : "Fallback India average"],
+                      ]
+                    : []),
                   ["Surplus / Export", `${annualSurplusKwh.toLocaleString("en-IN")} kWh`],
                   ["CO2 Saved / Year", `${annualCo2Display} t`],
                   ["CO2 Saved / 25 Years", `${annualCo2LifetimeDisplay} t`],
