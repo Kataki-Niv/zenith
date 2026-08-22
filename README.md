@@ -1,280 +1,221 @@
-# Zenith
+# Zenith: Solar-to-Grid Intelligence Core
 
 ### Live Demo
 https://zenith-phi-six.vercel.app/
 
-**Zenith** is a full-stack **energy decision and optimization intelligence platform** designed to evaluate the **technical, financial, and policy feasibility of rooftop solar adoption**. The platform integrates financial modeling, government policy analysis, and AI-assisted rooftop assessment into a unified analytical workflow that helps households and organizations determine whether solar installation is economically viable and environmentally beneficial.
+Zenith is a solar decision-support platform for evaluating rooftop solar adoption across technical, financial, policy, rooftop, and neighborhood energy dimensions.
 
-The system combines real-world parameters such as electricity tariffs, solar irradiance, panel efficiency, government subsidy structures, and long-term energy price trends to provide data-driven insights into renewable energy adoption. By bringing these variables together within a single platform, Zenith transforms complex energy, engineering, and financial information into **accessible decision-support intelligence for solar adoption**.
+The project is organized as five focused services:
 
-Zenith is conceptually aligned with global renewable energy initiatives such as the **One Sun One World One Grid (OSOWOG)** vision, which aims to interconnect solar energy resources across regions to enable continuous renewable power generation. While OSOWOG focuses on large-scale international grid integration, Zenith explores the **micro-level decision intelligence required for widespread rooftop solar adoption**, helping individual households and organizations evaluate their role in the broader transition toward decentralized renewable energy systems.
+1. **Solar Feasibility** - location-aware rooftop solar viability and savings estimation.
+2. **The 20-Year Vision** - long-term solar project finance modeling.
+3. **Subsidy Scout** - residential subsidy and policy-benefit estimation.
+4. **Rooftop Feasibility Analysis** - OpenCV-assisted rooftop/video analysis and modeled rooftop sizing.
+5. **Grid Guardian / Lumen Logic** - deterministic neighborhood energy optimization using Python and PuLP.
 
----
-
-# Platform Overview
-
-Adopting rooftop solar requires evaluating multiple interconnected factors including electricity consumption, installation cost, government incentives, environmental conditions, and long-term financial returns. These factors are often difficult to analyze without specialized technical knowledge.
-
-Zenith addresses this challenge by providing a **multi-layered analytical platform** that evaluates solar feasibility from four complementary perspectives:
-
-- Financial feasibility of solar installation
-- Long-term investment performance and asset lifecycle
-- Government incentive optimization
-- Physical rooftop capacity and solar exposure
-
-By combining engineering analysis, financial modeling, policy intelligence, and AI-assisted visualization, Zenith enables users to make **informed and data-driven renewable energy decisions**.
-
-Zenith further extends this analysis beyond individual households by enabling **community-level energy optimization through its Lumen Logic engine**, bridging the gap between solar adoption and intelligent energy utilization.
+Zenith is built as a Next.js application with API routes for backend workflows, Python scripts for optimization and rooftop computer-vision analysis, and Gemini-powered contextual explanations where the UI needs plain-language interpretation.
 
 ---
 
-# Neighborhood Energy Intelligence (Lumen Logic)
+## Platform Overview
 
-Zenith extends beyond individual solar feasibility by introducing **Lumen Logic**, a real-time microgrid intelligence engine that enables energy optimization across multiple homes.
+Residential and small-scale solar adoption depends on several connected questions:
 
-While traditional solar systems operate in isolation, Lumen Logic connects households into a **collaborative microgrid**, allowing energy to be dynamically shared, routed, and optimized in real time.
+- Is the location suitable for solar generation?
+- What system size makes sense for the user's bill and tariff?
+- How does the project perform financially over time?
+- What subsidy or policy benefit applies?
+- Is the rooftop physically suitable?
+- How could solar energy be allocated across nearby homes after adoption?
 
-## Problem
-
-Conventional rooftop solar systems suffer from structural inefficiencies:
-
-- Excess solar energy is sold to the grid at low prices
-- Neighboring homes simultaneously purchase expensive electricity
-- Systems cannot adapt to real-time demand or weather variations
-
-This results in significant energy waste and suboptimal utilization of renewable resources.
-
-## Solution
-
-Lumen Logic introduces a **decentralized optimization layer** that:
-
-- Connects multiple homes into a shared energy network
-- Enables peer-to-peer (P2P) energy trading
-- Dynamically routes energy based on demand and availability
-- Minimizes reliance on the central grid
-
-## Core Optimization Engine
-
-At the heart of Lumen Logic is a **Linear Programming-based optimizer** that determines the most efficient energy distribution strategy across homes.
-
-The system minimizes total energy cost by balancing:
-
-- Grid energy consumption
-- Peer-to-peer energy exchange
-
-Subject to constraints such as:
-
-- Energy balance across all homes
-- Solar generation availability
-- Demand satisfaction
-- Battery-supported supply (where applicable)
-
-## System Model
-
-The current implementation simulates a **three-node microgrid**:
-
-- House A: Solar producer (surplus generation)
-- House B: Storage-enabled node (battery-supported)
-- House C: High-demand consumer
-
-The optimizer determines how energy should flow between these nodes to achieve minimum cost and maximum efficiency.
-
-## Impact Metrics
-
-Lumen Logic evaluates system performance using:
-
-- Total energy cost reduction
-- Savings compared to baseline (grid-only system)
-- Efficiency gain percentage
-- Reduction in grid dependency
-
-## Integration with Zenith
-
-Zenith evaluates **whether a home should adopt solar**.
-
-Lumen Logic determines **how energy should be distributed after adoption**.
-
-Together, they form a **complete energy intelligence pipeline**, spanning:
-
-- Individual decision-making
-- Community-level optimization
-
-# Key Features
-
-## Solar Feasibility Engine
-
-The Solar Feasibility Engine evaluates whether installing rooftop solar panels is financially viable for a specific household or organization.
-
-Users can manually enter their monthly electricity bill or upload an image of their electricity bill for **AI-assisted parsing**. Using this information, the system estimates:
-
-- Optimal solar system size
-- Number of panels required
-- Installation cost
-- Annual electricity savings
-- Payback period
-- Long-term profit over a 25-year system lifecycle
-
-The results are presented through an interactive dashboard accompanied by AI-generated explanations that interpret financial metrics in plain language.
+Zenith answers these questions through modular services rather than one oversized black box. Service 1 can pass feasibility context into Service 2 and Service 3, while Service 5 acts as a separate optimization layer for neighborhood-level energy allocation.
 
 ---
 
-## Long-Term Solar Investment Simulator
+## Service 1: Solar Feasibility
 
-This module models solar installations as **long-term infrastructure investments** rather than simple utility upgrades.
+Solar Feasibility estimates whether rooftop solar is financially and environmentally viable for a household or organization.
 
-Using the outputs of the Solar Feasibility Engine, the simulator performs multi-year projections of system performance and financial returns. The model incorporates several real-world variables including:
+Current implementation details:
 
-- Electricity tariff escalation
-- Solar panel degradation
-- Battery storage integration
-- Loan financing structures
-- Operational costs
-- Government tax incentives
+- Accepts user inputs such as monthly bill and location.
+- Supports electricity bill upload parsing through Gemini-assisted document extraction.
+- Resolves Indian locations using OpenStreetMap Nominatim when a curated location is not matched.
+- Fetches climate data from the NASA POWER API.
+- Uses solar irradiance, temperature, precipitation, performance ratio, tariff, and bill assumptions to estimate project feasibility.
+- Produces system size, panel count, installation cost, annual savings, payback period, environmental score, and feasibility score.
+- Stores feasibility context that can initialize downstream Service 2 and Service 3 workflows.
 
-The simulator calculates professional investment metrics such as:
+Service 1 sends:
 
+- To **Service 2**: personalized project context for long-term financial modeling.
+- To **Service 3**: system size, tariff, bill, and location context for subsidy/policy-benefit estimation.
+
+---
+
+## Service 2: The 20-Year Vision
+
+The 20-Year Vision models solar as a long-term infrastructure investment rather than a simple bill-saving calculator.
+
+It supports both enterprise/demo scenarios and personalized projects initialized from Service 1. The financial model includes:
+
+- CapEx and installed project cost
+- Equity and debt structure
+- Revenue and savings assumptions
+- O&M costs
+- Depreciation
+- Taxes
+- Cash flow
 - Net Present Value (NPV)
 - Internal Rate of Return (IRR)
-- Cumulative cash flows
-- Investment payback period
+- Payback period
+- Solar degradation over time
 
-These projections allow users to analyze rooftop solar systems as **renewable energy assets**.
-
----
-
-## Government Subsidy Intelligence
-
-Government incentives play a major role in accelerating renewable energy adoption. Zenith incorporates national and regional policy frameworks into its financial analysis.
-
-The platform integrates programs such as India's **PM Surya Ghar Muft Bijli Yojana**, which provides subsidies for rooftop solar installations.
-
-Zenith calculates:
-
-- Central government subsidy eligibility
-- State-level incentives
-- Net installation cost after subsidies
-- Updated payback period
-- Subsidy coverage percentage
-
-These insights help users understand how policy incentives affect the economic viability of solar installation.
+This service helps users compare the long-term economics of rooftop solar across investment structures and operating assumptions.
 
 ---
 
-## AI Rooftop Analysis and Visualization (Beta)
+## Service 3: Subsidy Scout
 
-The final layer of Zenith evaluates the **physical feasibility of rooftop solar installation**.
+Subsidy Scout estimates policy support for solar projects.
 
-Users can upload rooftop images or videos which are analyzed using computer vision techniques to estimate:
+Current implementation details:
 
-- Available roof area
-- Obstruction-free solar panel zones
-- Recommended solar system capacity
+- Uses PM Surya Ghar-style residential central subsidy slabs.
+- Includes configured state-level incentive estimates for supported jurisdictions.
+- Falls back to a generic baseline for unsupported or unrecognized locations.
+- Accepts Service 1 context through query parameters, including system size, tariff, monthly bill, and location.
+- Handles commercial/C&I mode carefully by modeling tax and policy benefits rather than treating C&I projects as eligible for direct residential subsidy.
+- Uses Gemini for contextual subsidy explanations, while calculations remain deterministic and code-defined.
 
-The system then simulates solar panel placement and energy generation through interactive visualization tools. Zenith models:
-
-- Sunlight exposure
-- Panel orientation
-- Shading effects
-- Estimated electricity production
-
-This module provides users with a **visual and engineering-based understanding of rooftop solar potential**.
+Subsidy Scout is not a live policy feed. Its state-level values are configured estimates intended for decision support and hackathon demonstration.
 
 ---
 
-# Environmental Impact Analysis
+## Service 4: Rooftop Feasibility Analysis
 
-Beyond financial analysis, Zenith estimates the **environmental impact of solar adoption**.
+The current Service 4 workflow is a rooftop feasibility and video-analysis experience.
 
-The platform calculates metrics such as:
+Current implementation details:
 
-- Estimated CO₂ emission reduction
-- Fossil fuel displacement
-- Long-term clean energy production
+- Accepts rooftop video upload through a Next.js API route.
+- Runs a Python OpenCV pipeline for video/frame analysis.
+- Detects a candidate rooftop polygon from analyzed frames.
+- Supports user calibration by selecting known-distance points on the analyzed rooftop frame.
+- Estimates roof area from OpenCV geometry and user-provided calibration distance.
+- Uses modeled assumptions for usable roof area, panel footprint, system capacity, generation, coverage, and environmental impact.
+- Can use available Service 1 solar production context where present, or fall back to independent assumptions.
 
-These projections highlight the broader sustainability benefits of rooftop solar systems.
-
----
-
-# System Architecture
-
-Zenith operates as a modular analytical platform in which multiple components evaluate different aspects of solar adoption. These modules interact to produce a unified feasibility analysis, which is further extended into community-level optimization through the Lumen Logic engine.
-
-                ┌────────────────────┐
-                │  User Inputs       │
-                │  (Bill / Rooftop)  │
-                └─────────┬──────────┘
-                          │
-        ┌─────────────────┼─────────────────┐
-        │                 │                 │
-        ▼                 ▼                 ▼
-Solar Feasibility   Investment         Rooftop
-Engine              Simulator          Analysis
-        │                 │                 │
-        └──────────┬──────┴──────┬──────────┘
-                   ▼             ▼
-             Subsidy Intelligence
-                   │
-                   ▼
-         Unified Solar Decision Insights
-                   │
-                   ▼
-      Lumen Logic Optimization Engine
-                   │
-                   ▼
-     Community Energy Intelligence
-
-This architecture allows Zenith to combine **financial modeling, engineering estimation, and policy intelligence** within a single decision-support workflow.
+This service should be understood as computer-vision/OpenCV-assisted rooftop analysis and modeled feasibility estimation. It is not presented here as active Gemini Vision geometry reconstruction.
 
 ---
 
-# Technology Stack
+## Service 5: Grid Guardian / Lumen Logic
 
-## Frontend
+Grid Guardian presents Lumen Logic, Zenith's neighborhood energy optimization module.
+
+The current implementation uses a deterministic linear-programming solver:
+
+- A Next.js API route validates the energy-network payload.
+- The route invokes a Python script.
+- Python uses PuLP and the CBC solver to minimize energy cost.
+- The model balances local solar/battery supply, peer-to-peer flows, grid imports, demand satisfaction, and hub flow constraints.
+
+The current network model includes five homes and a hub-style connection graph. It calculates optimized peer flows and reports:
+
+- Baseline cost
+- Optimized cost
+- Savings
+- Shared energy
+- Grid import
+- Efficiency
+- Solver status
+
+Grid Guardian is not AI-driven optimization. It is deterministic linear-programming-based energy optimization.
+
+---
+
+## Architecture
+
+Zenith uses a modular architecture:
+
+```text
+User inputs
+  |
+  +-- Service 1: Solar Feasibility
+        |
+        +-- Service 2: The 20-Year Vision
+        |     Personalized financial project initialization
+        |
+        +-- Service 3: Subsidy Scout
+              System size, tariff, bill, and location context
+
+Service 4: Rooftop Feasibility Analysis
+  OpenCV-assisted video analysis, calibration, and modeled rooftop sizing
+
+Service 5: Grid Guardian / Lumen Logic
+  Python/PuLP deterministic energy optimization layer
+```
+
+The services are connected where the current implementation supports it, but Zenith does not claim that all five modules are fully chained end-to-end.
+
+---
+
+## Built With
+
+### Frontend
+
 - Next.js
 - React
 - TypeScript
-- TailwindCSS
+- Tailwind CSS
 - Framer Motion
+- Lucide React
 
-## Data Visualization
+### Visualization and Reports
+
 - Recharts
-
-## 3D Visualization
 - Three.js
 - React Three Fiber
+- Drei
+- React Three Postprocessing
+- html2canvas
+- jsPDF
 
-## AI Integration
-- Google Gemini API
+### Backend and Workflows
 
-## Backend
-- Next.js API Routes
-- Custom financial and solar energy modeling algorithms
+- Next.js API routes
+- Node.js server runtime for API handlers
+- Python scripts invoked from API routes
+- PuLP for deterministic linear-programming optimization
+- OpenCV for rooftop/video computer-vision analysis
 
-## Deployment
+### External APIs and AI
+
+- NASA POWER API for solar/climate data
+- OpenStreetMap Nominatim for location lookup
+- Google Gemini API for contextual explanations and bill parsing
+
+### Deployment
+
 - Vercel
 
 ---
 
-# How the Platform Works
+## Key Routes
 
-1. The user provides electricity consumption data or uploads an electricity bill.
-2. Zenith estimates optimal solar system capacity and financial feasibility.
-3. The investment simulator models long-term economic performance of the solar installation.
-4. Government policy intelligence adjusts the analysis based on subsidy eligibility.
-5. AI-assisted rooftop analysis evaluates physical installation feasibility.
-6. The platform integrates these results into a comprehensive solar adoption assessment.
-7. Lumen Logic optimizes energy flow across multiple homes, enabling cost-efficient and intelligent energy distribution at a community level.
+- `/` - Landing page
+- `/login` - Login page
+- `/engine` - Service overview / system explainer
+- `/service1` - Solar Feasibility
+- `/service2` - The 20-Year Vision
+- `/service3` - Subsidy Scout
+- `/service4` - Rooftop Feasibility Analysis
+- `/service5` - Grid Guardian / Lumen Logic
 
 ---
 
-# Installation
-
-Clone the repository:
-
-```bash
-git clone https://github.com/yourusername/Zenith.git
-cd Zenith
-```
+## Local Development
 
 Install dependencies:
 
@@ -288,27 +229,65 @@ Run the development server:
 npm run dev
 ```
 
-The application will be available at:
+Open:
 
-```
+```text
 http://localhost:3000
 ```
 
+Build for production:
+
+```bash
+npm run build
+```
+
+### Environment Variables
+
+Gemini-backed explanations and bill parsing require Gemini API keys:
+
+```text
+GEMINI_API_KEY=
+NEXT_PUBLIC_GEMINI_API_KEY=
+```
+
+### Python Runtime Notes
+
+The rooftop analysis and Lumen Logic workflows call Python from Next.js API routes.
+
+Python dependencies used by the current code include:
+
+- `opencv-python-headless` for rooftop analysis
+- `pulp` for Lumen Logic optimization
+
+The rooftop requirements file currently lists OpenCV under `lib/rooftop/requirements.txt`.
+
 ---
 
-# Future Improvements
+## Current Scope and Limitations
 
-Possible future enhancements for the platform include:
-
-- Integration with satellite rooftop imagery
-- Real-time solar irradiance APIs
-- Automated rooftop segmentation using computer vision
-- International policy incentive databases
-- Smart grid and utility tariff integration
+- State subsidy values are configured estimates, not live policy feeds.
+- Subsidy Scout is designed for decision support and demonstration, not official eligibility certification.
+- Rooftop area estimates depend on video quality, OpenCV detection quality, and user calibration accuracy.
+- The rooftop workflow is not survey-grade.
+- Grid Guardian optimizes a modeled neighborhood network; it is not a live utility dispatch system.
+- Gemini is used for explanations and parsing support, not as the core solver for optimization.
 
 ---
 
-# Contributors
+## Future Improvements
 
-- **Nivedana** — Full-stack development, platform architecture, backend logic  
-- **Ayush** — UI design and interface contributions
+Possible future enhancements include:
+
+- Broader rooftop imagery sources
+- More formal rooftop measurement and obstruction detection
+- Expanded policy datasets with update workflows
+- More configurable microgrid topologies
+- Utility tariff integration
+- Deployment packaging for Python dependencies across hosting environments
+
+---
+
+## Contributors
+
+- **Nivedana** - Full-stack development, platform architecture, backend logic
+- **Ayush** - UI design and interface contributions
