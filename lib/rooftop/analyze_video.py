@@ -34,7 +34,6 @@ except Exception as exc:
     sys.exit(0)
 
 
-SAMPLE_RATIOS = [0.25, 0.5, 0.75]
 MAX_DIMENSION = 960
 
 
@@ -195,20 +194,6 @@ def encode_frame(frame: Any) -> dict[str, Any] | None:
     }
 
 
-def sample_indices(frame_count: int) -> list[tuple[int, float]]:
-    if frame_count > 1:
-        indices = []
-        for ratio in SAMPLE_RATIOS:
-            index = int(round((frame_count - 1) * ratio))
-            indices.append((index, ratio))
-        unique: dict[int, float] = {}
-        for index, ratio in indices:
-            unique[index] = ratio
-        return sorted(unique.items())
-
-    return [(0, 0.0)]
-
-
 def consistency_score(candidates: list[dict[str, Any]], image_area: float) -> float:
     if len(candidates) <= 1 or image_area <= 0:
         return 1.0 if candidates else 0.0
@@ -238,94 +223,41 @@ def consistency_score(candidates: list[dict[str, Any]], image_area: float) -> fl
     return round_metric(score)
 
 
-def analyze_video(video_path: str) -> dict[str, Any]:
+def analyze_image(image_path: str) -> dict[str, Any]:
     warnings: list[str] = []
 
-    if not os.path.exists(video_path):
+    if not os.path.exists(image_path):
         return {
             "success": False,
-            "error": "Uploaded video file was not found.",
+            "error": "Uploaded image file was not found.",
             "analysis": empty_analysis(warnings),
         }
 
-    capture = cv2.VideoCapture(video_path)
-    if not capture.isOpened():
+    frame = cv2.imread(image_path, cv2.IMREAD_COLOR)
+    if frame is None:
         return {
             "success": False,
-            "error": "Could not open uploaded video. The file may be unsupported or corrupted.",
+            "error": "Could not decode uploaded image. The file may be unsupported or corrupted.",
             "analysis": empty_analysis(warnings),
         }
 
-    frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-    width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
-    height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
-
-    if frame_count <= 0:
-        warnings.append("Video did not report frame count; analyzing the first readable frame only.")
-
-    requested = sample_indices(frame_count)
-    frame_results: list[dict[str, Any]] = []
-    candidates: list[dict[str, Any]] = []
-
-    for index, ratio in requested:
-        if frame_count > 1:
-            capture.set(cv2.CAP_PROP_POS_FRAMES, index)
-
-        ok, frame = capture.read()
-        if not ok or frame is None:
-            frame_results.append(
-                {
-                    "frameIndex": index,
-                    "timeRatio": ratio,
-                    "candidateFound": False,
-                    "warning": "Frame could not be read.",
-                }
-            )
-            continue
-
-        if width <= 0 or height <= 0:
-            height, width = frame.shape[:2]
-
-        candidate = find_roof_candidate(frame)
-        result = {
-            "frameIndex": index,
-            "timeRatio": ratio,
+    height, width = frame.shape[:2]
+    candidate = find_roof_candidate(frame)
+    frame_results: list[dict[str, Any]] = [
+        {
+            "frameIndex": 0,
+            "timeRatio": 0,
             "candidateFound": candidate is not None,
         }
+    ]
 
-        if candidate:
-            selected_frame = encode_frame(frame)
-            result.update(
-                {
-                    "pixelArea": candidate["pixelArea"],
-                    "areaRatio": candidate["areaRatio"],
-                    "score": candidate["score"],
-                }
-            )
-            candidate["frameIndex"] = index
-            candidate["timeRatio"] = ratio
-            candidate["selectedFrame"] = selected_frame
-            candidates.append(candidate)
-
-        frame_results.append(result)
-
-    capture.release()
-
-    frames_analyzed = sum(1 for result in frame_results if result["candidateFound"])
-    if not frame_results:
-        return {
-            "success": False,
-            "error": "No frames could be extracted from the uploaded video.",
-            "analysis": empty_analysis(warnings, width, height),
-        }
-
-    if not candidates:
-        warnings.append("No plausible roof boundary contour was found in sampled frames.")
+    if not candidate:
+        warnings.append("No plausible roof boundary contour was found in the uploaded image.")
         return {
             "success": False,
             "error": "No plausible roof contour found.",
             "analysis": {
-                "framesRequested": len(requested),
+                "framesRequested": 1,
                 "framesAnalyzed": 0,
                 "selectedFrameIndex": -1,
                 "imageWidth": width,
@@ -340,35 +272,37 @@ def analyze_video(video_path: str) -> dict[str, Any]:
         }
 
     image_area = float(max(width * height, 1))
-    consistency = consistency_score(candidates, image_area)
-    selected = max(candidates, key=lambda candidate: candidate["score"])
-
-    if frames_analyzed < len(requested):
-        warnings.append("Some sampled frames did not produce a usable roof candidate.")
-    if consistency < 0.55:
-        warnings.append("Roof candidates vary significantly across sampled frames.")
+    selected_frame = encode_frame(frame)
+    frame_results[0].update(
+        {
+            "pixelArea": candidate["pixelArea"],
+            "areaRatio": candidate["areaRatio"],
+            "score": candidate["score"],
+        }
+    )
+    consistency = consistency_score([candidate], image_area)
 
     confidence = round_metric(
-        clamp(selected["score"] * 0.65 + consistency * 0.35, 0, 1)
+        clamp(candidate["score"] * 0.65 + consistency * 0.35, 0, 1)
     )
 
     return {
         "success": True,
         "analysis": {
-            "framesRequested": len(requested),
-            "framesAnalyzed": frames_analyzed,
-            "selectedFrameIndex": selected["frameIndex"],
-            "selectedFrameTimeRatio": selected["timeRatio"],
+            "framesRequested": 1,
+            "framesAnalyzed": 1,
+            "selectedFrameIndex": 0,
+            "selectedFrameTimeRatio": 0,
             "imageWidth": width,
             "imageHeight": height,
             "roofCandidate": {
-                "boundaryPoints": selected["boundaryPoints"],
-                "pixelArea": selected["pixelArea"],
-                "boundingBox": selected["boundingBox"],
-                "areaRatio": selected["areaRatio"],
-                "source": selected["source"],
+                "boundaryPoints": candidate["boundaryPoints"],
+                "pixelArea": candidate["pixelArea"],
+                "boundingBox": candidate["boundingBox"],
+                "areaRatio": candidate["areaRatio"],
+                "source": candidate["source"],
             },
-            "selectedFrame": selected.get("selectedFrame"),
+            "selectedFrame": selected_frame,
             "confidence": confidence,
             "consistencyScore": consistency,
             "frameResults": frame_results,
@@ -400,7 +334,7 @@ def limitations() -> list[str]:
     return [
         "This is a pixel-based roof geometry estimate, not calibrated real-world area.",
         "Square-foot area, usable solar area, and panel layout require a known dimension or calibration step.",
-        "No exact 3D reconstruction is inferred from arbitrary video pixels.",
+        "No exact 3D reconstruction is inferred from the uploaded rooftop image.",
     ]
 
 
@@ -409,14 +343,14 @@ def main() -> None:
         emit(
             {
                 "success": False,
-                "error": "Video path argument is required.",
-                "analysis": empty_analysis(["No uploaded video path was provided."]),
+                "error": "Image path argument is required.",
+                "analysis": empty_analysis(["No uploaded image path was provided."]),
             }
         )
         return
 
     try:
-        emit(analyze_video(sys.argv[1]))
+        emit(analyze_image(sys.argv[1]))
     except Exception as exc:
         emit(
             {

@@ -1,10 +1,10 @@
 "use client";
 
 import { Suspense } from "react";
-import FuturePotentialPage from "./FuturePotentialPage";
+import GovSubsidyPage from "../service3/FriendGovSubsidySandbox";
 
 function Service2Content() {
-  return <FuturePotentialPage />;
+  return <GovSubsidyPage />;
 }
 
 export default function Service2Page() {

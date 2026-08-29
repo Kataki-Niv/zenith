@@ -3,7 +3,7 @@
 import { Cpu } from "lucide-react";
 import { motion } from "framer-motion";
 import type { ReactNode } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 type OptimizationFlow = {
   from: string;
@@ -32,6 +32,16 @@ type TariffConfig = {
   p2p_price: number;
 };
 
+type GridContextMode = "standalone" | "imported" | "custom";
+
+type ZenithProjectContext = {
+  source: "Photon Hunter" | "The Payback Pulse";
+  label: string;
+  systemCapacityKW: number;
+  annualSolarKWh: number;
+  annualDemandKWh: number;
+};
+
 type LumenResponse = OptimizationMetrics & {
   flows: OptimizationFlow[];
   gridImport: number;
@@ -56,7 +66,7 @@ type NetworkConnection = {
 const defaultHomes: HomeConfig[] = [
   { id: "Home1", label: "Home 1", solar: 18, demand: 6, battery: 1 },
   { id: "Home2B", label: "Home 2", solar: 8, demand: 7, battery: 2 },
-  { id: "Home2", label: "Your Home", solar: 10, demand: 6, battery: 2 },
+  { id: "Home2", label: "Reference Home", solar: 10, demand: 6, battery: 2 },
   { id: "Home3", label: "Home 3", solar: 1, demand: 14, battery: 0 },
   { id: "Home4", label: "Home 4", solar: 0, demand: 12, battery: 0 },
 ];
@@ -64,6 +74,129 @@ const defaultHomes: HomeConfig[] = [
 const defaultTariffs: TariffConfig = {
   grid_price: 12,
   p2p_price: 3,
+};
+
+const REFERENCE_HOME_ID: HomeConfig["id"] = "Home2";
+const PAYBACK_PULSE_STORAGE_KEY = "service1Data";
+const PHOTON_HUNTER_STORAGE_KEY = "photonHunterData";
+const PHOTON_HUNTER_PANEL_WATTS: Record<string, number> = { h1: 400, h2: 450, h3: 500 };
+const PHOTON_HUNTER_USABLE_ROOF_FACTOR = 0.58;
+const PHOTON_HUNTER_MODULE_FOOTPRINT_SQFT = 21;
+const PHOTON_HUNTER_FALLBACK_KWH_PER_KW_DAY = 1435 / 365;
+
+const parseStoredJson = (key: string): Record<string, unknown> | null => {
+  if (typeof window === "undefined") return null;
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(key) ?? "null");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+const recordAt = (value: unknown, key: string): Record<string, unknown> | null => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const next = (value as Record<string, unknown>)[key];
+  return next && typeof next === "object" && !Array.isArray(next)
+    ? next as Record<string, unknown>
+    : null;
+};
+
+const numberAt = (value: unknown, key: string): number | null => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const next = (value as Record<string, unknown>)[key];
+  return typeof next === "number" && Number.isFinite(next) && next > 0 ? next : null;
+};
+
+const stringAt = (value: unknown, key: string): string | null => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const next = (value as Record<string, unknown>)[key];
+  return typeof next === "string" && next.trim() ? next.trim() : null;
+};
+
+const buildPaybackPulseInputSignature = (location: string, monthlyBill: number | "") =>
+  `${location.trim().toLowerCase()}|${typeof monthlyBill === "number" ? monthlyBill : ""}`;
+
+const getValidPaybackPulseContext = (): ZenithProjectContext | null => {
+  const stored = parseStoredJson(PAYBACK_PULSE_STORAGE_KEY);
+  const location = stringAt(stored, "location");
+  const monthlyBill = numberAt(stored, "monthlyBill");
+  const results = recordAt(stored, "results");
+  const feasibilityData = recordAt(stored, "feasibilityData");
+  const feasibilityLocation = recordAt(feasibilityData, "location");
+  const systemCapacityKW = numberAt(results, "systemSizeKW");
+  const annualSolarKWh =
+    systemCapacityKW && numberAt(results, "solarProductionPerKWDay")
+      ? systemCapacityKW * (numberAt(results, "solarProductionPerKWDay") ?? 0) * 365
+      : null;
+  const annualDemandKWh = numberAt(results, "annualConsumptionKWh");
+
+  if (
+    stored?.source !== "The Payback Pulse" ||
+    stored.status !== "completed" ||
+    stored.mode !== "user" ||
+    stored.hasCalculated !== true ||
+    !location ||
+    !monthlyBill ||
+    !results ||
+    !feasibilityData ||
+    stored.inputSignature !== buildPaybackPulseInputSignature(location, monthlyBill) ||
+    !systemCapacityKW ||
+    !annualSolarKWh ||
+    !annualDemandKWh
+  ) {
+    return null;
+  }
+
+  const city = stringAt(feasibilityLocation, "city") ?? location;
+  return {
+    source: "The Payback Pulse",
+    label: `${city} project`,
+    systemCapacityKW,
+    annualSolarKWh,
+    annualDemandKWh,
+  };
+};
+
+const getValidPhotonHunterContext = (): ZenithProjectContext | null => {
+  const stored = parseStoredJson(PHOTON_HUNTER_STORAGE_KEY);
+  const calibrationResult = recordAt(stored, "calibrationResult");
+  const roofGeometry = recordAt(calibrationResult, "roofGeometry");
+  const projectData = recordAt(stored, "projectData");
+  const estimatedRoofAreaSqFt = numberAt(roofGeometry, "estimatedRoofAreaSqFt");
+  const hardwareId = stringAt(stored, "hardwareId");
+  const selectedPanelWattage = hardwareId ? PHOTON_HUNTER_PANEL_WATTS[hardwareId] : undefined;
+  const productionPerKWDay =
+    numberAt(projectData, "solarProductionPerKWDay") ?? PHOTON_HUNTER_FALLBACK_KWH_PER_KW_DAY;
+  const annualDemandKWh = numberAt(projectData, "annualConsumption");
+
+  if (
+    stored?.source !== "Photon Hunter" ||
+    stored.status !== "completed" ||
+    stored.schemaVersion !== 1 ||
+    !calibrationResult ||
+    !estimatedRoofAreaSqFt ||
+    !selectedPanelWattage ||
+    !annualDemandKWh
+  ) {
+    return null;
+  }
+
+  const usableRoofAreaSqFt = estimatedRoofAreaSqFt * PHOTON_HUNTER_USABLE_ROOF_FACTOR;
+  const panelCount = Math.floor(usableRoofAreaSqFt / PHOTON_HUNTER_MODULE_FOOTPRINT_SQFT);
+  const systemCapacityKW = (panelCount * selectedPanelWattage) / 1000;
+  const annualSolarKWh = systemCapacityKW * productionPerKWDay * 365;
+  if (panelCount <= 0 || systemCapacityKW <= 0 || annualSolarKWh <= 0) return null;
+
+  return {
+    source: "Photon Hunter",
+    label: "Calibrated rooftop project",
+    systemCapacityKW,
+    annualSolarKWh,
+    annualDemandKWh,
+  };
 };
 
 const calculateBaselineMetrics = (
@@ -86,6 +219,7 @@ const calculateBaselineMetrics = (
 };
 
 const initialMetrics = calculateBaselineMetrics(defaultHomes, defaultTariffs);
+const simulationModeLabel = "Standalone Lumen Logic simulation";
 
 const networkConnections: NetworkConnection[] = [
   {
@@ -206,6 +340,46 @@ export default function GridGuardian() {
   const [errorMessage, setErrorMessage] = useState("");
   const [solverStatus, setSolverStatus] = useState("Ready");
   const [gridImport, setGridImport] = useState(0);
+  const [zenithContext, setZenithContext] = useState<ZenithProjectContext | null>(null);
+  const [contextMode, setContextMode] = useState<GridContextMode>("standalone");
+
+  useEffect(() => {
+    setZenithContext(getValidPhotonHunterContext() ?? getValidPaybackPulseContext());
+  }, []);
+
+  const contextStatusText = useMemo(() => {
+    if (contextMode === "imported" && zenithContext) {
+      return `Using ${zenithContext.source} for the Reference Home. The other four homes remain simulated.`;
+    }
+    if (contextMode === "custom") {
+      return "Custom simulation after manual edits. Imported values may no longer exactly match the original Zenith project.";
+    }
+    if (zenithContext) {
+      return `${zenithContext.source} context is available for opt-in Reference Home prefill.`;
+    }
+    return "No valid completed Zenith project context is available. Standalone Simulation remains fully functional.";
+  }, [contextMode, zenithContext]);
+
+  const applyStandaloneSimulation = () => {
+    setHomes(defaultHomes);
+    setContextMode("standalone");
+  };
+
+  const applyZenithProjectContext = () => {
+    if (!zenithContext) return;
+    setHomes((currentHomes) =>
+      currentHomes.map((home) =>
+        home.id === REFERENCE_HOME_ID
+          ? {
+              ...home,
+              solar: Number((zenithContext.annualSolarKWh / 365).toFixed(2)),
+              demand: Number((zenithContext.annualDemandKWh / 365).toFixed(2)),
+            }
+          : home
+      )
+    );
+    setContextMode("imported");
+  };
 
   const activeFlowMap = new Map(
     flows.map((flow) => [`${flow.from}-${flow.to}`, flow.amount])
@@ -282,6 +456,9 @@ export default function GridGuardian() {
     value: string
   ) => {
     const numericValue = Number(value);
+    if (contextMode === "imported") {
+      setContextMode("custom");
+    }
 
     setHomes((currentHomes) =>
       currentHomes.map((home) =>
@@ -294,6 +471,9 @@ export default function GridGuardian() {
 
   const updateTariffValue = (field: keyof TariffConfig, value: string) => {
     const numericValue = Number(value);
+    if (contextMode === "imported") {
+      setContextMode("custom");
+    }
 
     setTariffs((currentTariffs) => ({
       ...currentTariffs,
@@ -433,18 +613,25 @@ export default function GridGuardian() {
             <p className="mt-3 text-[15px] text-emerald-100/55">
               Smart Grid Control Center
             </p>
-            <p className="mt-1 text-sm text-slate-400">
+          <p className="mt-1 text-sm text-slate-400">
               Control Center for a Connected Microgrid of Multiple Homes
             </p>
           </div>
 
           <div className="inline-flex items-center gap-2 rounded-xl border border-emerald-400/20 bg-emerald-500/8 px-5 py-2.5 text-sm text-emerald-200 shadow-[0_0_24px_rgba(16,185,129,0.14)]">
             <span className="h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_12px_rgba(74,222,128,0.95)]" />
-            Optimization Engine: Active &amp; Learning
+            {contextMode === "imported" ? "Zenith Project Context simulation" : simulationModeLabel}
           </div>
         </motion.div>
 
         <div className="mt-5 space-y-4">
+          <motion.div
+            variants={fadeUp}
+            className="rounded-2xl border border-cyan-400/14 bg-cyan-500/7 px-4 py-3 text-sm text-cyan-100/75"
+          >
+            Grid Guardian is using editable five-home Lumen Logic simulation inputs. {contextStatusText}
+          </motion.div>
+
           <motion.div variants={fadeUp} className="grid grid-cols-4 gap-3">
               <KpiCard label="Total Energy Shared (kWh)" value={`${displayMetrics.shared.toLocaleString("en-IN")} kWh`} icon="share" highlight={pulse}>
                 <p className="mt-3 text-[11px] text-cyan-200/70">Across the full connected microgrid</p>
@@ -467,7 +654,7 @@ export default function GridGuardian() {
                     />
                   </div>
                 </div>
-                <p className="mt-2 text-[11px] text-teal-200/70">Measured at the microgrid level</p>
+                <p className="mt-2 text-[11px] text-teal-200/70">Solver-calculated microgrid result</p>
               </KpiCard>
 
               <button
@@ -567,8 +754,37 @@ export default function GridGuardian() {
                 <h2 className="mt-1 text-[22px] font-bold leading-tight text-white">
                   Five-Home Inputs
                 </h2>
+                <p className="mt-1 text-xs text-slate-400">
+                  {contextMode === "standalone"
+                    ? "Standalone demo inputs for Lumen Logic optimization."
+                    : contextStatusText}
+                </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={applyStandaloneSimulation}
+                  className={`rounded-full border px-4 py-1 text-sm transition ${
+                    contextMode === "standalone"
+                      ? "border-emerald-300/35 bg-emerald-500/10 text-emerald-200"
+                      : "border-white/10 bg-white/5 text-slate-200 hover:border-emerald-300/35 hover:bg-emerald-500/10"
+                  }`}
+                >
+                  Standalone Simulation
+                </button>
+                <button
+                  type="button"
+                  onClick={applyZenithProjectContext}
+                  disabled={!zenithContext}
+                  title={zenithContext ? `Use ${zenithContext.source} for the Reference Home` : "No valid completed Zenith project context available"}
+                  className={`rounded-full border px-4 py-1 text-sm transition ${
+                    contextMode === "imported"
+                      ? "border-cyan-300/35 bg-cyan-500/10 text-cyan-100"
+                      : "border-white/10 bg-white/5 text-slate-200 hover:border-cyan-300/35 hover:bg-cyan-500/10 disabled:cursor-not-allowed disabled:opacity-45"
+                  }`}
+                >
+                  Use Zenith Project Context
+                </button>
                 <span className="rounded-full border border-cyan-400/18 bg-cyan-500/10 px-4 py-1 text-sm text-cyan-100">
                   {solverStatus}
                 </span>

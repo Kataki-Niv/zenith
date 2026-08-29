@@ -6,7 +6,7 @@ import { extname, join } from "path";
 
 export const runtime = "nodejs";
 
-const MAX_VIDEO_BYTES = 80 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const SCRIPT_PATH = "lib/rooftop/analyze_video.py";
 const ANALYSIS_TIMEOUT_MS = 45000;
 
@@ -17,20 +17,25 @@ type RooftopAnalysisResponse = {
   analysis?: unknown;
 };
 
-function isVideoFile(value: FormDataEntryValue | null): value is File {
-  return value instanceof File && value.type.startsWith("video/");
+function isImageFile(value: FormDataEntryValue | null): value is File {
+  return (
+    value instanceof File &&
+    ["image/jpeg", "image/png", "image/webp"].includes(value.type)
+  );
 }
 
-function safeVideoExtension(fileName: string) {
+function safeImageExtension(fileName: string) {
   const extension = extname(fileName).toLowerCase();
-  return extension && extension.length <= 8 ? extension : ".mp4";
+  return extension && [".jpg", ".jpeg", ".png", ".webp"].includes(extension)
+    ? extension
+    : ".jpg";
 }
 
-function runPythonAnalysis(videoPath: string) {
+function runPythonAnalysis(imagePath: string) {
   return new Promise<RooftopAnalysisResponse>((resolve, reject) => {
     execFile(
       "python",
-      [SCRIPT_PATH, videoPath],
+      [SCRIPT_PATH, imagePath],
       {
         cwd: process.cwd(),
         timeout: ANALYSIS_TIMEOUT_MS,
@@ -68,35 +73,35 @@ export async function POST(req: Request): Promise<Response> {
     );
   }
 
-  const video = formData.get("video");
+  const image = formData.get("image");
 
-  if (!isVideoFile(video)) {
+  if (!isImageFile(image)) {
     return Response.json(
       {
         success: false,
-        error: "A video file is required in the 'video' form field.",
+        error: "A JPG, PNG, or WEBP rooftop image is required in the 'image' form field.",
         analysis: null,
       },
       { status: 400 }
     );
   }
 
-  if (video.size <= 0) {
+  if (image.size <= 0) {
     return Response.json(
       {
         success: false,
-        error: "Uploaded video is empty.",
+        error: "Uploaded image is empty.",
         analysis: null,
       },
       { status: 400 }
     );
   }
 
-  if (video.size > MAX_VIDEO_BYTES) {
+  if (image.size > MAX_IMAGE_BYTES) {
     return Response.json(
       {
         success: false,
-        error: "Uploaded video is too large for rooftop analysis.",
+        error: "Uploaded image is too large for rooftop analysis.",
         analysis: null,
       },
       { status: 413 }
@@ -104,13 +109,13 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   const tempDir = join(tmpdir(), `zenith-rooftop-${randomUUID()}`);
-  const videoPath = join(tempDir, `upload${safeVideoExtension(video.name)}`);
+  const imagePath = join(tempDir, `upload${safeImageExtension(image.name)}`);
 
   try {
     await mkdir(tempDir, { recursive: true });
-    await writeFile(videoPath, Buffer.from(await video.arrayBuffer()));
+    await writeFile(imagePath, Buffer.from(await image.arrayBuffer()));
 
-    const result = await runPythonAnalysis(videoPath);
+    const result = await runPythonAnalysis(imagePath);
     const status = result.success ? 200 : 422;
 
     return Response.json(result, { status });
@@ -118,7 +123,7 @@ export async function POST(req: Request): Promise<Response> {
     return Response.json(
       {
         success: false,
-        error: "Rooftop OpenCV analysis failed.",
+        error: "Rooftop image analysis failed.",
         details: error instanceof Error ? error.message : "Unknown analysis error.",
         analysis: null,
       },

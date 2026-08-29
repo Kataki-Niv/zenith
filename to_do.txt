@@ -1,39 +1,389 @@
-Our two-day priority stack
-🔴 MUST HAVE
+Photon Hunter — Photo-Derived 3D Rooftop Layout Upgrade
 
-1. Lumen Logic → real UI integration
+Implement this as a focused upgrade to Photon Hunter only. Do not modify unrelated Zenith services.
 
-2. India solar intelligence → proper static dataset + scoring methodology
+First: Understand the goal
 
-3. Fix obvious broken/false behavior
+The current Photon Hunter pipeline successfully produces:
 
-rooftop recommendedKW = 12
-brittle Gemini JSON
-API errors
-broken UI paths
-🟠 SHOULD HAVE
+an uploaded rooftop image;
+a detected roof boundary polygon;
+calibrated roof area;
+panel count;
+system capacity;
+possible solar generation;
+an existing polished estimated 3D panel layout.
 
-4. Rooftop CV prototype
+However, the current 3D visualization is visually disconnected from the actual uploaded rooftop. It primarily uses calculated area and bounding-box aspect ratio, resulting in a generic rectangular roof/layout.
 
-5. Connect rooftop result to solar calculations
+The goal is NOT to redesign the existing 3D scene.
 
-6. Improve city/region visualization
+The current 3D visual style, lighting, camera, panels, labels, environment, animations, and overall layout are already good and should be preserved.
 
-🟡 IF TIME
+Instead, improve the input geometry and visual traceability so the generated layout is recognizably derived from the uploaded rooftop photo.
 
-7. UI polish
+The desired pipeline is:
 
-8. README rewrite
+Uploaded Rooftop Photo
+→ Detected Roof Polygon
+→ Optional Possible Internal Obstructions
+→ Calibration / Real-World Scale
+→ Photo-Derived Roof Geometry
+→ Existing 3D Visual Style + Existing Panel Layout Style
+→ Panels Restricted to Usable Roof Geometry
 
-9. Architecture diagram
+This is still an estimated feasibility layout, not a true photogrammetric 3D reconstruction.
 
-10. Demo video
+1. Preserve the Existing 3D Visual Design
 
-admin@zenith.com
-zenith123
+Do NOT redesign or replace the existing 3D layout.
 
-| Approach                   | Best at                           | Difficulty | For Zenith               |
-| -------------------------- | --------------------------------- | ---------: | ------------------------ |
-| **Gemini Vision**          | Understanding/describing image    |         ⭐⭐ | Good                     |
-| **OpenCV + CV algorithms** | Geometry, edges, contours         |        ⭐⭐⭐ | **Very useful**          |
-| **Segmentation model**     | Precisely identifying roof pixels |       ⭐⭐⭐⭐ | **Best if we have time** |
+Preserve as much as possible:
+
+current Three.js / React Three Fiber scene structure;
+current panel appearance;
+panel dimensions;
+panel spacing;
+panel orientation logic;
+current lighting;
+environment;
+camera;
+interaction;
+visual quality;
+generated layout card;
+existing labels;
+animations;
+existing calculations.
+
+The goal is to make the existing good-looking 3D scene more photo-derived, not to create a new scene from scratch.
+
+2. Use the Existing Detected Roof Polygon as Actual Layout Geometry
+
+The OpenCV result already provides:
+
+boundaryPoints
+pixelArea
+boundingBox
+calibrated roof area downstream.
+
+The detected boundaryPoints should now influence the actual roof shape used in the layout.
+
+Required behavior
+
+The 3D roof/layout surface should no longer always be represented as a generic rectangle based only on the bounding-box aspect ratio.
+
+Instead:
+
+Take the detected roof polygon from the uploaded photo.
+Normalize the polygon points relative to the image or roof bounding box.
+Convert the normalized 2D polygon into the coordinate space used by the existing 3D scene.
+Create a planar roof geometry from that polygon.
+Preserve the existing visual orientation and polished appearance of the current scene.
+
+The final roof shape should broadly reflect the detected rooftop footprint.
+
+Do not overcomplicate this into full 3D reconstruction.
+
+This is a calibrated planar feasibility model.
+
+3. Preserve the Current 3D Layout Aesthetic
+
+This is extremely important:
+
+Do not replace the current generated 3D layout with a flat image viewer, simple SVG, or ugly technical polygon mesh.
+
+The final visualization should still look like the current polished Zenith 3D scene.
+
+The improvement should happen underneath the existing presentation:
+
+same cinematic perspective;
+same clean panel modules;
+same visual style;
+same generated layout information;
+same professional appearance.
+
+The roof geometry should simply become more faithful to the uploaded image.
+
+4. Add Lightweight Possible Obstruction Detection
+
+Extend the existing OpenCV analysis using the approach already discussed.
+
+Current limitation
+
+The current roof detection uses:
+
+cv2.findContours(processed, cv2.RETR_EXTERNAL, ...)
+
+This is appropriate for finding the outer roof boundary but does not preserve internal rooftop features.
+
+Add a second analysis pass
+
+After the primary roof polygon is detected:
+
+Create a roof mask from the selected boundaryPoints.
+Restrict analysis to the interior of that roof polygon.
+Run a second contour analysis using the existing image-processing data or a suitable roof-only processed mask.
+Use cv2.RETR_TREE or cv2.RETR_LIST for this second pass.
+Identify candidate internal contours.
+
+Filter possible obstructions conservatively using factors such as:
+
+relative area compared with total roof area;
+bounding-box dimensions;
+aspect ratio;
+centroid inside the roof polygon;
+distance from the outer roof boundary;
+removal of tiny noise contours;
+rejection of contours that are effectively part of the roof edge.
+Important honesty requirement
+
+Do NOT claim these are accurately AI-classified physical objects.
+
+Return them as:
+
+possibleObstructions
+
+or equivalent wording.
+
+They should be described in the UI as:
+
+“Possible rooftop obstructions detected from image geometry.”
+
+Do not call them:
+
+water tanks;
+chimneys;
+AC units;
+skylights;
+
+unless the system actually has object recognition capable of confirming that.
+
+5. Return Obstruction Geometry in the Analysis Result
+
+Extend the existing normalized analysis result minimally.
+
+Each possible obstruction should contain enough information to:
+
+display it on the analyzed image;
+convert it into roof-relative coordinates;
+use it as an exclusion zone for panel placement.
+
+Prefer polygon or contour points rather than only a bounding box if practical.
+
+Example conceptual structure:
+
+possibleObstructions: [
+  {
+    boundaryPoints: [...],
+    pixelArea: number,
+    boundingBox: ...,
+    confidence: number
+  }
+]
+
+Do not create a separate incompatible pipeline.
+
+The current downstream roof analysis result must remain compatible with:
+
+calibration;
+persistence;
+Analysis to Layout Trace;
+report generation;
+existing calculations.
+
+If no possible obstructions are detected, the result should simply contain an empty list.
+
+6. Convert Possible Obstructions into Layout Exclusion Zones
+
+This is the most important functional improvement.
+
+The generated panel layout must not place panels:
+
+outside the detected roof polygon;
+inside a detected possible obstruction;
+too close to the roof edge;
+too close to an obstruction boundary.
+Add a reasonable safety margin
+
+When generating panel positions:
+
+Test whether the panel footprint lies inside the usable roof polygon.
+Reject positions overlapping possible obstruction zones.
+Apply a reasonable clearance margin around:
+roof boundaries;
+possible obstruction boundaries.
+
+Do not over-engineer exact real-world engineering setbacks.
+
+Use a transparent modelled feasibility margin.
+
+7. Keep Panel Placement and Count Stable Where Possible
+
+The current layout algorithm is visually good and should be preserved.
+
+Do not throw away the current layout-generation logic.
+
+Instead:
+
+keep the existing panel arrangement strategy as the base;
+constrain candidate positions to the detected roof geometry;
+reject positions outside the usable polygon or within exclusion zones;
+continue until the calculated feasible panel count is reached where possible.
+
+If the detected geometry cannot accommodate the existing calculated panel count:
+
+reduce the feasible placed count;
+clearly update the layout output if calculations depend on it;
+do not visually force panels outside the roof.
+
+However, avoid unnecessarily destabilizing the existing solar calculation model.
+
+The implementation should carefully distinguish:
+
+Projected theoretical panel count
+
+Based on calibrated usable area and existing sizing calculations.
+
+Visually feasible placed modules
+
+Based on the detected polygon and possible exclusion zones.
+
+If these differ, do not silently misrepresent the result.
+
+Use the safest implementation consistent with the existing application architecture.
+
+8. Make the Rooftop Visually Recognizable in the 3D Layout
+
+If feasible without destabilizing the existing scene, improve visual traceability by using the uploaded/analyzed photo as a subtle roof-surface texture or visual reference.
+
+Possible approach:
+
+crop or normalize the roof region;
+map the uploaded rooftop image onto the planar detected roof geometry;
+preserve the current scene's dark, polished aesthetic;
+ensure the texture does not reduce readability of the solar panels.
+Important
+
+Do NOT simply paste the original rectangular photo into the 3D scene.
+
+The image should be clipped/mapped to the detected roof geometry where practical.
+
+If direct texture mapping would require a risky redesign, prioritize:
+
+polygon-derived roof shape;
+obstruction/exclusion zones;
+panels placed according to the detected geometry.
+
+Do not sacrifice the current high-quality visual scene just to force texture mapping.
+
+9. Improve the Analysis-to-Layout Trace Panel
+
+Keep the existing trace panel and strengthen the connection:
+
+Step 1 — Uploaded / Analyzed Rooftop Photo
+
+Show:
+
+the actual photo;
+detected roof boundary;
+possible obstruction outlines if detected.
+Step 2 — Calibrated Geometry
+
+Show:
+
+roof pixel area;
+calibration scale;
+calibrated roof area;
+usable area;
+number/area of possible exclusion zones if detected.
+Step 3 — Generated Layout
+
+Show that:
+
+Detected roof geometry + calibrated scale + possible exclusion zones → estimated solar panel layout.
+
+Maintain the existing disclaimer:
+
+“The 3D view is an estimated feasibility layout, not an exact 3D reconstruction of the rooftop.”
+
+10. Update Report Carefully
+
+Do not redesign the existing report.
+
+Where appropriate, update wording so it accurately reflects the improved analysis:
+
+“Detected roof geometry was calibrated to real-world scale. Possible internal obstructions detected from image geometry were treated as estimated exclusion zones for layout feasibility.”
+
+Only show this if possible obstructions were actually detected.
+
+If none were detected, do not imply that the roof is guaranteed obstacle-free.
+
+Instead say something like:
+
+“No significant possible internal obstructions were identified by the image-geometry analysis. Manual site verification remains required.”
+
+11. Preserve Data Integrity and Existing Features
+
+Do not break:
+
+Payback Pulse project context;
+independent Photon Hunter mode;
+photo upload flow;
+OpenCV roof detection;
+calibration;
+roof-area calculations;
+usable-area calculations;
+module selection;
+panel count calculations;
+generation calculations;
+CO₂ calculations;
+persistence;
+reset;
+report/PDF generation;
+Grid Guardian downstream context.
+
+The existing photonHunterData should remain valid, with optional new fields added only where needed.
+
+Old saved data without possibleObstructions should be handled safely as an empty list.
+
+12. Explicit Scope Restrictions
+
+Do NOT:
+
+build an AI object-recognition model;
+download or train a new ML model;
+create a true 3D photogrammetry system;
+redesign the entire 3D scene;
+replace the current polished layout;
+modify unrelated Zenith services;
+make broad architectural changes.
+
+This is a targeted geometry and layout-faithfulness upgrade using the existing OpenCV pipeline.
+
+13. Verification
+
+After implementation:
+
+Test with a clear rooftop photo containing at least one visible internal structure if available.
+Verify the detected roof polygon still works.
+Verify calibration still works.
+Verify possible obstructions are returned only when reasonable candidates exist.
+Verify panels do not appear outside the detected roof shape.
+Verify panels avoid detected exclusion zones.
+Verify the current polished 3D scene and visual quality are preserved.
+Verify report generation.
+Verify reset.
+Run:
+npx tsc --noEmit
+npm run build
+
+Finally, report:
+
+exact files changed;
+whether the current 3D visual design was preserved;
+whether roof polygon geometry now affects the layout;
+whether possible obstruction zones affect panel placement;
+whether uploaded rooftop imagery is used visually in the layout;
+any remaining limitations.
+
+Do not perform unrelated cleanup. Keep the implementation focused and submission-safe.

@@ -1,9 +1,15 @@
 "use client";
 
 import { Cpu } from "lucide-react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import React, { useState, useEffect, useMemo, useRef, useCallback, useId } from "react";
 import { motion } from "framer-motion";
+import {
+  resolveJurisdiction,
+  STATE_UT_JURISDICTIONS,
+  type JurisdictionKey,
+} from "@/lib/jurisdictions";
+import { SERVICE_BY_ID } from "@/lib/services";
 
 /**
  * GovSubsidyPage.jsx (GOD-TIER EDITION V2.0 - TITAN UPGRADE)
@@ -16,7 +22,6 @@ import { motion } from "framer-motion";
  * - Interest rate: Default 9.5% PA, configurable via UI
  * * V2 ADDITIONS:
  * - Battery Energy Storage System (BESS) Integration
- * - Commercial Accelerated Depreciation (AD) Tax Shield (40% WDV)
  * - Dynamic Roof Space Matrix Visualizer (Custom SVG)
  * - Live Telemetry Simulator (Command Center UI)
  * - 25-Year Granular Financial Ledger Data Grid
@@ -29,9 +34,9 @@ const PERFORMANCE_RATIO = 0.75;
 const ANNUAL_DEGRADATION = 0.007; 
 const INFLATION_RATE = 0.04; 
 const DEFAULT_INTEREST_RATE_PCT = 9.5;
-const CORPORATE_TAX_RATE = 0.25; // 25% base corporate tax
-const ACCELERATED_DEPRECIATION_RATE = 0.40; // 40% WDV for Solar in India
 const PANEL_AREA_SQM_PER_KW = 5.5; // ~5.5 sq meters per 1 kW of modern mono-perc panels
+const SERVICE1_STORAGE_KEY = "service1Data";
+const SERVICE2_STORAGE_KEY = "service2Data";
 
 
 // Environmental equivalencies
@@ -74,6 +79,7 @@ const MathCore = {
   clamp: (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v)),
   formatINR: (n: number | null | undefined) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n || 0),
   formatNum: (n: number, decimals = 1) => new Intl.NumberFormat("en-IN", { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(n),
+  formatKW: (n: number) => new Intl.NumberFormat("en-IN", { minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(n),
   easeOutExpo: (t: number) => t === 1 ? 1 : 1 - Math.pow(2, -10 * t),
   
   svgSmoothPath: (points: Array<{ x: number; y: number }>, tension = 0.2) => {
@@ -99,15 +105,27 @@ const MathCore = {
    ==================================================== */
 interface JurisdictionData { state: string; irradiance: number; tariff: number; meta: string; rule: (kw: number) => number; }
 
-const JURISDICTION_REGISTRY: Record<string, JurisdictionData> = {
-  "Delhi (NCT)": { state: "Delhi", irradiance: 5.1, tariff: 8.5, meta: "Capital EV/Solar Bonus", rule: (kw) => Math.min(kw * 2000, 10000) },
-  "Mumbai": { state: "Maharashtra", irradiance: 5.3, tariff: 10.2, meta: "Highest Tariff Region", rule: () => 0 },
-  "Bengaluru": { state: "Karnataka", irradiance: 5.4, tariff: 8.15, meta: "BESCOM Net Metering", rule: () => 0 },
-  "Chennai": { state: "Tamil Nadu", irradiance: 5.5, tariff: 7.8, meta: "High Solar Potential", rule: (kw) => kw * 1000 },
-  "Bhubaneswar": { state: "Odisha", irradiance: 5.4, tariff: 6.2, meta: "NRSE Incentive Zone", rule: (kw) => kw <= 3 ? kw * 2000 : 6000 },
-  "Lucknow": { state: "Uttar Pradesh", irradiance: 5.1, tariff: 6.8, meta: "UPNEDA Scheme", rule: (kw) => kw <= 3 ? kw * 1500 : 4500 },
-  "Other / Generic": { state: "Other", irradiance: 4.8, tariff: 7.5, meta: "National Baseline", rule: () => 0 }
-};
+const createGenericJurisdiction = (state: string): JurisdictionData => ({
+  state,
+  irradiance: 4.8,
+  tariff: 7.5,
+  meta: "No additional configured state incentive",
+  rule: () => 0,
+});
+
+const JURISDICTION_REGISTRY: Record<JurisdictionKey, JurisdictionData> = Object.fromEntries(
+  STATE_UT_JURISDICTIONS.map((state) => [state, createGenericJurisdiction(state)])
+) as Record<JurisdictionKey, JurisdictionData>;
+
+Object.assign(JURISDICTION_REGISTRY, {
+  "Delhi (NCT)": { state: "Delhi", irradiance: 5.1, tariff: 8.5, meta: "Configured Delhi state incentive estimate", rule: (kw: number) => Math.min(kw * 2000, 10000) },
+  Maharashtra: { state: "Maharashtra", irradiance: 5.3, tariff: 10.2, meta: "No additional configured state incentive", rule: () => 0 },
+  Karnataka: { state: "Karnataka", irradiance: 5.4, tariff: 8.15, meta: "No additional configured state incentive", rule: () => 0 },
+  "Tamil Nadu": { state: "Tamil Nadu", irradiance: 5.5, tariff: 7.8, meta: "Configured Tamil Nadu state incentive estimate", rule: (kw: number) => kw * 1000 },
+  Odisha: { state: "Odisha", irradiance: 5.4, tariff: 6.2, meta: "Configured Odisha state incentive estimate", rule: (kw: number) => kw <= 3 ? kw * 2000 : 6000 },
+  "Uttar Pradesh": { state: "Uttar Pradesh", irradiance: 5.1, tariff: 6.8, meta: "Configured Uttar Pradesh state incentive estimate", rule: (kw: number) => kw <= 3 ? kw * 1500 : 4500 },
+  "Other / Generic India": { state: "Other", irradiance: 4.8, tariff: 7.5, meta: "Generic India baseline; no detected State/UT", rule: () => 0 },
+});
 
 const CENTRAL_SUBSIDY = { 1: 30000, 2: 60000, 3: 78000 };
 function getCentralSubsidy(kw: number): number {
@@ -118,13 +136,97 @@ function getCentralSubsidy(kw: number): number {
 }
 
 interface Service1SubsidyContext {
+  source: "url" | "storage";
   location: string;
-  jurisdiction: string;
+  city?: string;
+  state?: string;
+  country?: string;
+  jurisdiction: JurisdictionKey;
   isSupported: boolean;
   kw: number;
   tariff?: number;
   monthlyBill?: number;
+  grossCost?: number;
+  annualSavings?: number;
+  solarYield?: number;
 }
+
+type Service1StoredData = {
+  source?: "The Payback Pulse";
+  status?: "draft" | "completed";
+  mode?: "user";
+  inputSignature?: string;
+  updatedAt?: number;
+  hasCalculated?: boolean;
+  location?: string;
+  monthlyBill?: number | "";
+  results?: {
+    systemSizeKW?: number;
+    installationCost?: number;
+    annualSavings?: number;
+    solarProductionPerKWDay?: number;
+  } | null;
+  feasibilityData?: {
+    location?: {
+      city?: string;
+      state?: string;
+      country?: string;
+    };
+    tariffModel?: {
+      effectiveRatePerKWh?: number;
+    };
+    solarProductionPerKWDay?: number;
+  } | null;
+}
+
+type Service2StoredData = {
+  source?: "The Subsidy Scout";
+  status?: "draft" | "completed";
+  mode?: "imported-payback-pulse" | "independent";
+  jurisdiction?: JurisdictionKey;
+  systemSizeKW?: number;
+  batteryKwh?: number;
+};
+
+type SubsidyScoutMode = "payback" | "independent";
+
+const buildPaybackPulseInputSignature = (location: string, monthlyBill: number | "" | undefined) =>
+  `${location.trim().toLowerCase()}|${typeof monthlyBill === "number" ? monthlyBill : ""}`;
+
+const isCompletedPaybackPulseData = (stored: Service1StoredData | null) =>
+  stored?.source === "The Payback Pulse" &&
+  stored.status === "completed" &&
+  stored.mode === "user" &&
+  stored.hasCalculated === true &&
+  typeof stored.location === "string" &&
+  stored.location.trim().length > 0 &&
+  typeof stored.monthlyBill === "number" &&
+  stored.monthlyBill > 0 &&
+  stored.results !== null &&
+  stored.results !== undefined &&
+  stored.feasibilityData !== null &&
+  stored.feasibilityData !== undefined &&
+  stored.inputSignature === buildPaybackPulseInputSignature(stored.location, stored.monthlyBill);
+
+const buildSubsidyScoutInputSignature = ({
+  jurisdiction,
+  kw,
+  batteryKwh,
+  sourceSignature,
+}: {
+  jurisdiction: JurisdictionKey;
+  kw: number;
+  batteryKwh: number;
+  sourceSignature?: string;
+}) => `${jurisdiction}|${kw}|${batteryKwh}|${sourceSignature ?? "independent"}`;
+
+const isReadyForDownstreamUse = ({
+  service1Context,
+  userInteracted,
+}: {
+  service1Context: Service1SubsidyContext | null;
+  userInteracted: boolean;
+}) => Boolean(service1Context || userInteracted);
 
 const parsePositiveParam = (params: URLSearchParams, key: string): number | null => {
   const raw = params.get(key);
@@ -133,39 +235,82 @@ const parsePositiveParam = (params: URLSearchParams, key: string): number | null
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 };
 
-const mapLocationToJurisdiction = (location: string): { jurisdiction: string; isSupported: boolean } => {
-  const normalized = location.toLowerCase();
-  const mappings: Array<[string[], string]> = [
-    [["delhi", "nct"], "Delhi (NCT)"],
-    [["mumbai", "maharashtra"], "Mumbai"],
-    [["bengaluru", "bangalore", "karnataka"], "Bengaluru"],
-    [["chennai", "tamil nadu", "tamilnadu"], "Chennai"],
-    [["bhubaneswar", "odisha"], "Bhubaneswar"],
-    [["lucknow", "uttar pradesh", "uttarpradesh"], "Lucknow"],
-  ];
+function safeJson<T>(raw: string | null): T | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as T) : null;
+  } catch {
+    return null;
+  }
+}
 
-  const match = mappings.find(([tokens]) => tokens.some((token) => normalized.includes(token)));
-  return match
-    ? { jurisdiction: match[1], isSupported: true }
-    : { jurisdiction: "Other / Generic", isSupported: false };
-};
-
-const parseService1SubsidyContext = (params: URLSearchParams): Service1SubsidyContext | null => {
+const parseService1SubsidyContextFromUrl = (params: URLSearchParams): Service1SubsidyContext | null => {
   const location = params.get("location")?.trim();
+  const city = params.get("city")?.trim() || undefined;
+  const state = params.get("state")?.trim() || undefined;
+  const country = params.get("country")?.trim() || undefined;
   const kw = parsePositiveParam(params, "kw");
   const tariff = parsePositiveParam(params, "tariff") ?? undefined;
   const monthlyBill = parsePositiveParam(params, "bill") ?? undefined;
+  const grossCost = parsePositiveParam(params, "cost") ?? undefined;
+  const annualSavings = parsePositiveParam(params, "savings") ?? undefined;
+  const solarYield = parsePositiveParam(params, "sun") ?? undefined;
 
-  if (!location || !kw) return null;
+  if (!location || !kw || !tariff || !monthlyBill || !grossCost || !annualSavings || !solarYield) return null;
 
-  const mapped = mapLocationToJurisdiction(location);
+  const mapped = resolveJurisdiction({ location, city, state });
   return {
+    source: "url",
     location,
+    city,
+    state,
+    country,
     jurisdiction: mapped.jurisdiction,
     isSupported: mapped.isSupported,
     kw,
     tariff,
     monthlyBill,
+    grossCost,
+    annualSavings,
+    solarYield,
+  };
+};
+
+const parseService1SubsidyContextFromStorage = (stored: Service1StoredData | null): Service1SubsidyContext | null => {
+  if (!isCompletedPaybackPulseData(stored)) return null;
+
+  const results = stored?.results;
+  const location = stored?.location?.trim();
+  const kw = results?.systemSizeKW;
+  const monthlyBill = typeof stored?.monthlyBill === "number" ? stored.monthlyBill : undefined;
+  const tariff = stored?.feasibilityData?.tariffModel?.effectiveRatePerKWh;
+  const grossCost = results?.installationCost;
+  const annualSavings = results?.annualSavings;
+  const solarYield = results?.solarProductionPerKWDay ?? stored?.feasibilityData?.solarProductionPerKWDay;
+
+  if (!stored?.hasCalculated || !location || !kw) {
+    return null;
+  }
+
+  const city = stored.feasibilityData?.location?.city;
+  const state = stored.feasibilityData?.location?.state;
+  const mapped = resolveJurisdiction({ location, city, state });
+
+  return {
+    source: "storage",
+    location,
+    city,
+    state,
+    country: stored.feasibilityData?.location?.country ?? "India",
+    jurisdiction: mapped.jurisdiction,
+    isSupported: mapped.isSupported,
+    kw,
+    tariff,
+    monthlyBill,
+    grossCost,
+    annualSavings,
+    solarYield,
   };
 };
 
@@ -215,22 +360,30 @@ const useTelemetry = (isActive: boolean) => {
 /* ================================
    Engine core
    ================================ */
-function calculateSystemData(kw: number, jurisdictionKey: string, isCommercial: boolean, dpPercent: number, loanYears: number, batteryKwh: number =0, tariffOverride?: number) {
+function calculateSystemData(kw: number, jurisdictionKey: JurisdictionKey, dpPercent: number, loanYears: number, batteryKwh: number =0, tariffOverride?: number, service1Financials?: { kw?: number; grossCost?: number; annualSavings?: number }) {
   kw = Math.max(0.1, +kw);
   dpPercent = MathCore.clamp(dpPercent, 0, 100);
   loanYears = Math.max(0, Math.floor(loanYears));
   
-  const loc = JURISDICTION_REGISTRY[jurisdictionKey] || JURISDICTION_REGISTRY["Other / Generic"];
+  const loc = JURISDICTION_REGISTRY[jurisdictionKey] || JURISDICTION_REGISTRY["Other / Generic India"];
   
   // Base Costs
-  const baseRate = isCommercial ? 58000 : 65000;
+  const baseRate = 65000;
   const pvCost = kw * baseRate;
   const batteryCost = batteryKwh * 18000; // ₹18,000 per kWh of Li-Ion storage
-  const totalCost = pvCost + batteryCost;
+  const useInheritedService1Financials =
+    batteryKwh === 0 &&
+    service1Financials?.kw !== undefined &&
+    Math.abs(kw - service1Financials.kw) < 0.001;
+  const inheritedGrossCost =
+    useInheritedService1Financials && service1Financials?.grossCost
+      ? service1Financials.grossCost
+      : null;
+  const totalCost = inheritedGrossCost ?? pvCost + batteryCost;
   
-  // Subsidies (No subsidies for commercial or battery usually)
-  const central = isCommercial ? 0 : getCentralSubsidy(kw);
-  const state = isCommercial ? 0 : loc.rule(kw);
+  // Subsidies
+  const central = getCentralSubsidy(kw);
+  const state = loc.rule(kw);
   const totalSubsidy = Math.max(0, central + state);
   const netCost = Math.max(0, totalCost - totalSubsidy);
 
@@ -240,29 +393,28 @@ function calculateSystemData(kw: number, jurisdictionKey: string, isCommercial: 
   const dailyGen = kw * loc.irradiance * PERFORMANCE_RATIO;
   const annualGen = dailyGen * 365;
   const effectiveTariff = tariffOverride && tariffOverride > 0 ? tariffOverride : loc.tariff;
-  const baseAnnualSavings = annualGen * effectiveTariff;
+  const inheritedAnnualSavings =
+    useInheritedService1Financials && service1Financials?.annualSavings
+      ? service1Financials.annualSavings
+      : null;
+  const baseAnnualSavings = inheritedAnnualSavings ?? annualGen * effectiveTariff;
   
 
-  // 25-Year Matrix with Commercial Tax Shield (Accelerated Depreciation)
+  // 25-Year residential cash-flow matrix
   const projectionData = [];
   let cumulativeCashflow = -netCost; 
   let yearlyGen = annualGen;
   let yearlyTariff = effectiveTariff;
-  let currentBookValue = netCost; // For AD calculation
-  let totalTaxShield = 0;
 
   for (let year = 1; year <= 25; year++) {
-    const yearSavings = yearlyGen * yearlyTariff;
+    const yearSavings = inheritedAnnualSavings
+      ? baseAnnualSavings *
+        Math.pow(1 + INFLATION_RATE, year - 1) *
+        Math.pow(1 - ANNUAL_DEGRADATION, year - 1)
+      : yearlyGen * yearlyTariff;
     const loanPayment = 0;
     
-    // Tax Shield Logic (Commercial Only)
-    let taxShield = 0;
-    if (isCommercial && currentBookValue > 0) {
-      const depreciationAllowable = currentBookValue * ACCELERATED_DEPRECIATION_RATE;
-      taxShield = depreciationAllowable * CORPORATE_TAX_RATE;
-      currentBookValue -= depreciationAllowable;
-      totalTaxShield += taxShield;
-    }
+    const taxShield = 0;
 
     const netCashThisYear = yearSavings + taxShield - loanPayment;
     cumulativeCashflow += netCashThisYear;
@@ -289,7 +441,7 @@ function calculateSystemData(kw: number, jurisdictionKey: string, isCommercial: 
   const annualCO2kg = annualGen * ENV_CONSTANTS.CO2_PER_KWH;
   return {
     pvCost, batteryCost, totalCost, central, state, totalSubsidy, netCost,
-    annualGen, annualSavings: baseAnnualSavings, payback, totalTaxShield,
+    annualGen, annualSavings: baseAnnualSavings, payback, totalTaxShield: 0,
     projectionData,
     annualCO2kg, 
     treesEquivalent: Math.round(annualCO2kg * ENV_CONSTANTS.TREES_PER_KG_CO2), 
@@ -343,74 +495,189 @@ const fadeUp = {
    MAIN COMPONENT
    =========================================== */
 export default function GovSubsidyPage() {
+  const router = useRouter();
   const searchParams = useSearchParams();
-  const service1Context = useMemo(
-    () => parseService1SubsidyContext(new URLSearchParams(searchParams.toString())),
+  const [hasHydrated, setHasHydrated] = useState(false);
+  const [service1Stored, setService1Stored] = useState<Service1StoredData | null>(null);
+  const urlService1Context = useMemo(
+    () => parseService1SubsidyContextFromUrl(new URLSearchParams(searchParams.toString())),
     [searchParams]
   );
+  const storedService1Context = useMemo(
+    () => parseService1SubsidyContextFromStorage(service1Stored),
+    [service1Stored]
+  );
+  const service1Context = useMemo(
+    () => (hasHydrated ? storedService1Context ?? urlService1Context : null),
+    [hasHydrated, urlService1Context, storedService1Context]
+  );
+  const [subsidyScoutMode, setSubsidyScoutMode] = useState<SubsidyScoutMode>("payback");
+  const activeService1Context = subsidyScoutMode === "payback" ? service1Context : null;
   const userInteracted = useRef(false);
-  const [jurisdiction, setJurisdiction] = useState(service1Context?.jurisdiction ?? "Delhi (NCT)");
-  const [kw, setKw] = useState(service1Context?.kw ?? 10);
-  const [isCommercial, setIsCommercial] = useState(false);
+  const [jurisdiction, setJurisdiction] = useState<JurisdictionKey>("Other / Generic India");
+  const [kw, setKw] = useState(10);
   const [dpPercent, setDpPercent] = useState(20);
   const [loanYears, setLoanYears] = useState(5);
   const [aiExplanation, setAiExplanation] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
   const [displayedText, setDisplayedText] = useState("");
   const [batteryKwh, setBatteryKwh] = useState(0);
-
-  const [locked, setLocked] = useState(false);
-  const [lockAnim, setLockAnim] = useState(0); 
   const aiTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const firstRender = useRef(true);
 
-  const timeoutRefs = useRef<{ t1: NodeJS.Timeout | null; t2: NodeJS.Timeout | null }>({ t1: null, t2: null });
-  useEffect(() => () => { if (timeoutRefs.current.t1) clearTimeout(timeoutRefs.current.t1); if (timeoutRefs.current.t2) clearTimeout(timeoutRefs.current.t2); }, []);
+  useEffect(() => {
+    setService1Stored(safeJson<Service1StoredData>(localStorage.getItem(SERVICE1_STORAGE_KEY)));
+    const storedService2 = safeJson<Service2StoredData>(localStorage.getItem(SERVICE2_STORAGE_KEY));
+    if (storedService2?.source === "The Subsidy Scout" && storedService2.mode === "independent") {
+      userInteracted.current = true;
+      setSubsidyScoutMode("independent");
+      if (storedService2.jurisdiction && STATE_UT_JURISDICTIONS.includes(storedService2.jurisdiction)) {
+        setJurisdiction(storedService2.jurisdiction);
+      }
+      if (typeof storedService2.systemSizeKW === "number" && storedService2.systemSizeKW > 0) {
+        setKw(MathCore.clamp(storedService2.systemSizeKW, 1, 20));
+      }
+      if (typeof storedService2.batteryKwh === "number" && storedService2.batteryKwh >= 0) {
+        setBatteryKwh(MathCore.clamp(storedService2.batteryKwh, 0, 40));
+      }
+    }
+    setHasHydrated(true);
+  }, []);
 
   useEffect(() => {
-    if (!service1Context) return;
-    setJurisdiction(service1Context.jurisdiction);
-    setKw(MathCore.clamp(service1Context.kw, 1, 20));
-    setIsCommercial(false);
-  }, [service1Context]);
+    if (!activeService1Context) return;
+    setJurisdiction(activeService1Context.jurisdiction);
+    setKw(MathCore.clamp(activeService1Context.kw, 1, 20));
+  }, [activeService1Context]);
 
   const calc = useMemo(
   () =>
     calculateSystemData(
       kw,
       jurisdiction,
-      isCommercial,
       dpPercent,
       loanYears,
       batteryKwh,
-      service1Context?.tariff
+      activeService1Context?.tariff,
+      activeService1Context
+        ? {
+            kw: activeService1Context.kw,
+            grossCost: activeService1Context.grossCost,
+            annualSavings: activeService1Context.annualSavings,
+          }
+        : undefined
     ),
-  [kw, jurisdiction, isCommercial, dpPercent, loanYears, batteryKwh, service1Context?.tariff]
+  [kw, jurisdiction, dpPercent, loanYears, batteryKwh, activeService1Context]
 );
 
   const subsidyPct = calc.totalCost ? (calc.totalSubsidy / calc.totalCost) * 100 : 0;
-  const taxPolicyBenefit = isCommercial ? calc.totalTaxShield : 0;
-  const totalDisplayedBenefit = isCommercial ? taxPolicyBenefit : calc.totalSubsidy;
+  const totalDisplayedBenefit = calc.totalSubsidy;
   const animSubsidy = useAnimatedNumber(calc.totalSubsidy);
   const animNetCost = useAnimatedNumber(calc.netCost);
   const animCentral = useAnimatedNumber(calc.central);
 const animState = useAnimatedNumber(calc.state);
 const animTotalSubsidy = useAnimatedNumber(calc.totalSubsidy);
-const animTaxPolicyBenefit = useAnimatedNumber(taxPolicyBenefit);
 const animDisplayedBenefit = useAnimatedNumber(totalDisplayedBenefit);
   const anim25Yr = useAnimatedNumber(calc.projectionData[24]?.cumulative || 0);
+  const isUsingImportedFinancials =
+    !!service1Context &&
+    subsidyScoutMode === "payback" &&
+    batteryKwh === 0 &&
+    Math.abs(kw - service1Context.kw) < 0.001;
+  const isJurisdictionChanged =
+    !!activeService1Context && jurisdiction !== activeService1Context.jurisdiction;
+  const resolvedLocationLabel = service1Context
+    ? [service1Context.city || service1Context.location, service1Context.state]
+        .filter(Boolean)
+        .join(", ")
+    : "";
+  const handleSubsidyScoutModeChange = (mode: SubsidyScoutMode) => {
+    userInteracted.current = true;
+    setSubsidyScoutMode(mode);
+
+    if (mode === "payback" && service1Context) {
+      setJurisdiction(service1Context.jurisdiction);
+      setKw(MathCore.clamp(service1Context.kw, 1, 20));
+      setBatteryKwh(0);
+      return;
+    }
+
+    if (mode === "independent") {
+      setJurisdiction("Other / Generic India");
+      setKw(10);
+      setBatteryKwh(0);
+    }
+  };
+  const markCustomScenarioForInputEdit = () => {
+    userInteracted.current = true;
+    if (subsidyScoutMode === "payback") {
+      setSubsidyScoutMode("independent");
+    }
+  };
+
+  useEffect(() => {
+    if (!hasHydrated) return;
+    if (
+      service1Context &&
+      subsidyScoutMode === "payback" &&
+      !userInteracted.current &&
+      (jurisdiction !== service1Context.jurisdiction || Math.abs(kw - service1Context.kw) > 0.001)
+    ) {
+      return;
+    }
+    if (!service1Context && !userInteracted.current) {
+      return;
+    }
+
+    const downstreamReady = isReadyForDownstreamUse({
+      service1Context: activeService1Context,
+      userInteracted: userInteracted.current,
+    });
+
+    localStorage.setItem(
+      SERVICE2_STORAGE_KEY,
+      JSON.stringify({
+        source: "The Subsidy Scout",
+        status: "completed",
+        mode: activeService1Context ? "imported-payback-pulse" : "independent",
+        downstreamReady,
+        completionBasis: activeService1Context
+          ? "imported The Payback Pulse context"
+          : "independently edited/custom inputs",
+        inputSignature: buildSubsidyScoutInputSignature({
+          jurisdiction,
+          kw,
+          batteryKwh,
+          sourceSignature: activeService1Context ? `${activeService1Context.location}|${kw}` : undefined,
+        }),
+        hasCalculated: true,
+        updatedAt: Date.now(),
+        location: activeService1Context?.location ?? jurisdiction,
+        city: activeService1Context?.city,
+        state: activeService1Context?.state ?? jurisdiction,
+        country: activeService1Context?.country ?? "India",
+        jurisdiction,
+        systemSizeKW: kw,
+        batteryKwh,
+        monthlyBill: activeService1Context?.monthlyBill,
+        grossCost: Math.round(calc.totalCost),
+        centralSubsidy: Math.round(calc.central),
+        stateSubsidy: Math.round(calc.state),
+        totalSubsidy: Math.round(calc.totalSubsidy),
+        netCost: Math.round(calc.netCost),
+        annualSavings: Math.round(calc.annualSavings),
+        tariff: calc.effectiveTariff,
+        solarYield: activeService1Context?.solarYield,
+        paybackYears: calc.payback,
+        inheritedFromService1: Boolean(activeService1Context),
+        inheritedSource: activeService1Context?.source,
+        service1GrossCost: activeService1Context?.grossCost,
+        service1AnnualSavings: activeService1Context?.annualSavings,
+      })
+    );
+  }, [hasHydrated, service1Context, activeService1Context, subsidyScoutMode, jurisdiction, kw, batteryKwh, calc]);
 
 const insightBullets = useMemo(() => {
-  if (isCommercial) {
-    return [
-      "Residential capital subsidies are not modeled for C&I projects.",
-      "Modeled C&I benefit is accelerated-depreciation tax relief, not a direct cash subsidy.",
-      batteryKwh > 0
-        ? "Battery capacity is included as system cost; no battery subsidy is modeled."
-        : "No battery incentive is modeled in this configuration.",
-    ];
-  }
-
   const bullets = [];
   if (calc.central > 0) {
     bullets.push("Central residential subsidy estimate follows the built-in PM Surya Ghar slab cap.");
@@ -428,23 +695,19 @@ const insightBullets = useMemo(() => {
       : "Larger systems reduce the subsidy percentage once the central cap is reached."
   );
   return bullets;
-}, [batteryKwh, calc.central, calc.state, isCommercial]);
+}, [batteryKwh, calc.central, calc.state]);
 
 
-const typeText = (text: string) => {
-  setDisplayedText("");
-
-  let i = 0;
-
-  const interval = setInterval(() => {
-    setDisplayedText(text.slice(0, i + 1));
-    i++;
-
-    if (i >= text.length) {
-      clearInterval(interval);
-    }
-  }, 20);
+const showPolicyExplanation = (text: string) => {
+  setDisplayedText(text);
 };
+
+const sanitizePolicyExplanation = (text: string) =>
+  text
+    .replace(/you are eligible for/gi, "the model estimates")
+    .replace(/you are eligible/gi, "the model estimates eligibility")
+    .replace(/eligible for a Central Government subsidy/gi, "matched to the central subsidy estimate")
+    .replace(/net system cost/gi, "original system cost");
 
   const generateAIExplanation = async () => {
   try {
@@ -456,18 +719,17 @@ const typeText = (text: string) => {
         "Content-Type": "application/json",
       },
 body: JSON.stringify({
-  mode: isCommercial ? "C&I Enterprise" : "Residential",
-  location: service1Context?.location ?? jurisdiction,
+  mode: "Residential",
+  location: activeService1Context?.location ?? jurisdiction,
   jurisdiction,
   systemSizeKW: kw,
-  monthlyBill: service1Context?.monthlyBill ?? Math.round(calc.annualSavings / 12),
+  monthlyBill: activeService1Context?.monthlyBill ?? Math.round(calc.annualSavings / 12),
   tariff: calc.effectiveTariff,
   batteryKwh,
   paybackYears: calc.payback,
   centralSubsidy: calc.central,
   stateSubsidy: calc.state,
   totalSubsidy: calc.totalSubsidy,
-  taxPolicyBenefit,
   totalBenefit: totalDisplayedBenefit,
   netSystemCost: calc.netCost,
   subsidyCoverage: subsidyPct
@@ -475,11 +737,18 @@ body: JSON.stringify({
     });
 
     const data = await res.json();
-    setAiExplanation(data.text);
-typeText((data.text || "Unable to generate explanation at the moment.").trim());
+    const explanation = sanitizePolicyExplanation(
+      (data.text || "Zenith estimates this subsidy using built-in central and state policy assumptions. The subsidy coverage is calculated against original system cost, and final eligibility should be verified on official portals.").trim()
+    );
+    setAiExplanation(explanation);
+    showPolicyExplanation(explanation);
 
   } catch (error) {
     console.error("AI error:", error);
+    const fallback =
+      "Zenith estimates this subsidy using built-in central and state policy assumptions. The subsidy coverage is calculated against original system cost, and final eligibility should be verified on official portals.";
+    setAiExplanation(fallback);
+    showPolicyExplanation(fallback);
   } finally {
     setAiLoading(false);
   }
@@ -503,27 +772,11 @@ useEffect(() => {
   return () => {
     if (aiTimeoutRef.current) clearTimeout(aiTimeoutRef.current);
   };
-}, [kw, batteryKwh, jurisdiction, isCommercial, calc.central, calc.state, calc.totalSubsidy, calc.netCost, calc.payback, calc.effectiveTariff, subsidyPct, service1Context, taxPolicyBenefit, totalDisplayedBenefit]);
+}, [kw, batteryKwh, jurisdiction, calc.central, calc.state, calc.totalSubsidy, calc.netCost, calc.payback, calc.effectiveTariff, subsidyPct, activeService1Context, totalDisplayedBenefit]);
 
-  const handleLock = () => {
-    if (locked || lockAnim !== 0) return;
-    setLockAnim(1);
-    if (timeoutRefs.current.t1) clearTimeout(timeoutRefs.current.t1);
-    if (timeoutRefs.current.t2) clearTimeout(timeoutRefs.current.t2);
-    timeoutRefs.current.t1 = setTimeout(() => setLockAnim(2), 1500);
-    timeoutRefs.current.t2 = setTimeout(() => { setLocked(true); setLockAnim(0); }, 2200);
-  };
-
-  const unlockIfNeeded = () => {
-  if (locked) {
-    setLocked(false);
-    setLockAnim(0);
-  }
-};
-
-  const handleToggleMode = (isComm: boolean) => {
-    setIsCommercial(isComm);
-    setKw(isComm ? Math.max(kw, 20) : Math.min(kw, 20));
+  const handleAnalyzeFutureProfitability = () => {
+    const query = searchParams.toString();
+    router.push(query ? `${SERVICE_BY_ID.service3.href}?${query}` : SERVICE_BY_ID.service3.href);
   };
 
   return (
@@ -541,7 +794,7 @@ useEffect(() => {
 <div className="flex items-center gap-2 px-3 py-1.5 mb-4 rounded-full bg-slate-800/50 border border-slate-700/50 backdrop-blur-md shadow-lg w-max">
   <Cpu className="w-4 h-4 text-emerald-400" />
   <span className="text-xs font-semibold tracking-wider uppercase text-slate-300">
-    Zenith Enterprise OS v6.0
+    Zenith Residential OS v2.0
   </span>
 </div>
 
@@ -561,9 +814,7 @@ useEffect(() => {
     marginTop:"8px",
     color:"#9ca3af"
   }}>
-    {isCommercial
-      ? "Estimate C&I tax and policy benefits using built-in assumptions."
-      : "Discover central and state incentives that reduce solar system cost."}
+    Discover central and state incentives that reduce residential solar system cost.
   </p>
   </motion.div>
 
@@ -573,13 +824,7 @@ useEffect(() => {
             <div className="z-logo"><div className="glow-orb"></div>⚡</div>
             <div>
               <h1 className="z-title">Zenith OS</h1>
-              <p className="z-subtitle">Grid Intelligence & BESS Forecaster v2.0</p>
-            </div>
-          </div>
-          <div className="z-controls">
-            <div className="toggle-pill">
-              <button className={!isCommercial ? "active" : ""} onClick={() => handleToggleMode(false)}>Residential</button>
-              <button className={isCommercial ? "active" : ""} onClick={() => handleToggleMode(true)}>C&I Enterprise</button>
+              <p className="z-subtitle">Residential Subsidy & Policy Estimator v2.0</p>
             </div>
           </div>
         </header>
@@ -590,42 +835,87 @@ useEffect(() => {
           <aside className="z-panel input-panel">
             <div className="panel-glow-border"></div>
             <div className="panel-content scroll-y">
-              <h3 className="panel-title">System Architecture</h3>
+              <h3 className="panel-title">Subsidy Configuration</h3>
+              {service1Context ? (
+                <div className="context-banner">
+                  <div className="context-kicker">
+                    {subsidyScoutMode === "payback"
+                      ? "Using The Payback Pulse Context"
+                      : "The Payback Pulse Context Available"}
+                  </div>
+                  <div>Location: {resolvedLocationLabel}</div>
+                  <div>Recommended system: {MathCore.formatKW(service1Context.kw)} kWp</div>
+                  <p>
+                    {subsidyScoutMode === "payback"
+                      ? "Adjusting subsidy inputs will create an independent/custom scenario."
+                      : "Independent mode will not treat this calculation as the primary Payback Pulse project."}
+                  </p>
+                </div>
+              ) : (
+                <div className="context-banner neutral">
+                  <div className="context-kicker">Standalone subsidy model</div>
+                  <p>Using Other / Generic India defaults. Choose your State / UT to explore a jurisdiction-specific profile.</p>
+                </div>
+              )}
+              {service1Context && (
+                <div className="mode-switch">
+                  <button
+                    type="button"
+                    className={subsidyScoutMode === "payback" ? "active" : ""}
+                    onClick={() => handleSubsidyScoutModeChange("payback")}
+                  >
+                    Use The Payback Pulse Context
+                  </button>
+                  <button
+                    type="button"
+                    className={subsidyScoutMode === "independent" ? "active" : ""}
+                    onClick={() => handleSubsidyScoutModeChange("independent")}
+                  >
+                    Independent / Custom Scenario
+                  </button>
+                </div>
+              )}
               
               <div className="input-group">
-                <label>Region / Dispatch Center</label>
+                <label>Subsidy State / Jurisdiction</label>
 <select value={jurisdiction} onChange={(e) => {
-  userInteracted.current = true;
-  unlockIfNeeded();
-  setJurisdiction(e.target.value);
+  markCustomScenarioForInputEdit();
+  setJurisdiction(e.target.value as JurisdictionKey);
 }} className="z-select">
-                  {Object.keys(JURISDICTION_REGISTRY).map(k => <option key={k} value={k}>{k}</option>)}
+                  {STATE_UT_JURISDICTIONS.map(k => <option key={k} value={k}>{k}</option>)}
                 </select>
                 <div className="meta-tag">
-                  {service1Context && !service1Context.isSupported
-                    ? `${service1Context.location} mapped to Generic baseline`
-                    : calc.locMeta}
+                  {activeService1Context && activeService1Context.isSupported
+                    ? `Location resolved: ${resolvedLocationLabel}`
+                    : activeService1Context
+                      ? "Location could not be mapped to a State / UT"
+                      : calc.locMeta}
                 </div>
-                {service1Context && (
+                {activeService1Context && (
                   <div className="context-note">
-                    Using Service 1 context: {service1Context.location}
-                    {service1Context.monthlyBill ? ` • bill ${MathCore.formatINR(service1Context.monthlyBill)}/mo` : ""}
-                    {service1Context.tariff ? ` • tariff ₹${service1Context.tariff}/kWh` : ""}
+                    Subsidy profile: {jurisdiction}
+                    <br />
+                    Using Payback Pulse context: {activeService1Context.location}
+                    {activeService1Context.monthlyBill ? ` • bill ${MathCore.formatINR(activeService1Context.monthlyBill)}/mo` : ""}
+                    {activeService1Context.tariff ? ` • tariff ₹${activeService1Context.tariff}/kWh` : ""}
+                    {activeService1Context.grossCost ? ` • gross cost ${MathCore.formatINR(activeService1Context.grossCost)}` : ""}
+                    {activeService1Context.annualSavings ? ` • annual savings ${MathCore.formatINR(activeService1Context.annualSavings)}` : ""}
+                    <br />
+                    Subsidy calculations use the {jurisdiction} policy profile.
                   </div>
                 )}
               </div>
 
               <div className="input-group">
-                <label>PV Array Capacity: <span className="hl">{kw} kWp</span></label>
+                <label>PV Array Capacity: <span className="hl">{MathCore.formatKW(kw)} kWp</span></label>
                 <input
   type="range"
-  min={isCommercial ? 20 : 1}
-  max={isCommercial ? 1000 : 20}
+  min={1}
+  max={20}
   step="0.1"
   value={kw}
   onChange={(e) => {
-  userInteracted.current = true;
-  unlockIfNeeded();
+  markCustomScenarioForInputEdit();
   setKw(parseFloat(e.target.value));
 }}
   className="z-slider"
@@ -646,33 +936,54 @@ useEffect(() => {
     step="1"
     value={batteryKwh}
 onChange={(e) => {
-  userInteracted.current = true;
-  unlockIfNeeded();
+  markCustomScenarioForInputEdit();
   setBatteryKwh(Number(e.target.value));
 }}
     className="z-slider purp"
   />
 </div>
+              {activeService1Context && (
+                <div className={`model-note ${isUsingImportedFinancials ? "imported" : "custom"}`}>
+                  {isUsingImportedFinancials
+                    ? isJurisdictionChanged
+                        ? `Using imported Payback Pulse gross cost and annual savings; subsidy policy is recalculated for ${jurisdiction}.`
+                        : "Using imported Payback Pulse gross cost and annual savings because the recommended PV size is unchanged and battery storage is 0 kWh."
+                    : "Custom scenario: Subsidy Scout is recalculating cost and savings with its own subsidy model because PV capacity or battery storage changed."}
+                </div>
+              )}
 
               <div className="mini-stats">
                 <div className="ms-box">
                   <div className="ms-lbl">Gross CapEx</div>
-                  <div className={`ms-val ${locked ? "strike" : ""}`}>{MathCore.formatINR(calc.totalCost)}</div>
+                  <div className="ms-val">{MathCore.formatINR(calc.totalCost)}</div>
                 </div>
                 <div className="ms-box highlight">
-                  <div className="ms-lbl">{isCommercial ? "Tax / Policy Benefit" : "Incentives"}</div>
+                  <div className="ms-lbl">Incentives</div>
                   <div className="ms-val green">-{MathCore.formatINR(animDisplayedBenefit)}</div>
                 </div>
               </div>
 
-              <button className={`z-btn massive ${locked ? "locked" : lockAnim === 1 ? "loading" : ""}`} onClick={handleLock}>
-                <span className="icon">{locked ? "✓" : lockAnim === 1 ? "⟳" : "⚡"}</span>
-                <span className="text">{locked ? "Allocation Secured" : lockAnim === 1 ? "Connecting Grid..." : "Lock Final Configuration"}</span>
+              <button className="hidden" onClick={handleAnalyzeFutureProfitability}>
+                <span className="icon">📈</span>
+                <span className="text">Analyze Future Profitability</span>
               </button>
+              <div className="transparency-card compact">
+                <div className="ai-badge">DATA TRANSPARENCY</div>
+                <p>
+                  Central residential subsidy estimates use the built-in PM Surya Ghar slab model: ₹30,000 for 1 kW, ₹60,000 for 2 kW, and ₹78,000 capped at 3 kW and above.
+                </p>
+                <p>
+                  State incentive values are configured estimates in this prototype, not live scheme confirmations.
+                </p>
+                <a href="https://www.pmsuryaghar.gov.in/consumerFAQ" target="_blank" rel="noreferrer">
+                  Official PM Surya Ghar consumer FAQ
+                </a>
+              </div>
             </div>
           </aside>
 
           {/* CENTER/RIGHT PANEL: Intelligence Board */}
+          <div className="z-board-stack">
           <section className="z-board">
 
 
@@ -691,13 +1002,13 @@ onChange={(e) => {
     </div>
 
     <div className="hs-card main">
-      <div className="lbl">{isCommercial ? "Net Project Cost" : "Net Cost After Subsidy"}</div>
+      <div className="lbl">Net Cost After Subsidy</div>
       <div className="val">{MathCore.formatINR(animNetCost)}</div>
-      <div className="sub">{isCommercial ? "Direct capital subsidy not modeled" : "After applicable subsidies"}</div>
+      <div className="sub">After applicable subsidies</div>
     </div>
 
     <div className="hs-card">
-      <div className="lbl">{isCommercial ? "Residential Central Subsidy" : "Central Govt. Subsidy"}</div>
+      <div className="lbl">Central Govt. Subsidy</div>
       <div className="val gold">{MathCore.formatINR(animCentral)}</div>
     </div>
 
@@ -707,16 +1018,17 @@ onChange={(e) => {
   <div className="hs-row">
 
     <div className="hs-card">
-      <div className="lbl">{isCommercial ? "Residential State Subsidy" : "State Govt Subsidy"}</div>
-      <div className="val green">+{MathCore.formatINR(animState)}</div>
+      <div className="lbl">State Govt Subsidy</div>
+      <div className="val green">{calc.state > 0 ? `+${MathCore.formatINR(animState)}` : MathCore.formatINR(0)}</div>
+      <div className="sub">{calc.state > 0 ? "Configured state incentive estimate" : "No additional configured state incentive"}</div>
     </div>
 
     <div className="hs-card">
-      <div className="lbl">{isCommercial ? "Tax / Policy Benefit" : "Total Subsidy"}</div>
+      <div className="lbl">Total Subsidy</div>
       <div className="val green">
-        {MathCore.formatINR(isCommercial ? animTaxPolicyBenefit : animTotalSubsidy)}
+        {MathCore.formatINR(animTotalSubsidy)}
       </div>
-      <div className="sub">{isCommercial ? "Accelerated depreciation estimate" : "Central + State incentives"}</div>
+      <div className="sub">Central + State incentives</div>
     </div>
 
 <div className="hs-card">
@@ -749,7 +1061,7 @@ onChange={(e) => {
 </ul>
 
 <p className="ai-sub">
-  Estimates use Zenith's built-in scheme data. Eligibility and scheme availability can change; verify current rules on official portals before applying.
+  Estimates use Zenith&apos;s built-in scheme data. Eligibility and scheme availability can change; verify current rules on official portals before applying.
 </p>
 
 {false && (<>
@@ -768,29 +1080,38 @@ onChange={(e) => {
 </div>
                     </div>
                   </div>
-                  <div className="transparency-card">
+                  <div className="hidden">
                     <div className="ai-badge">DATA TRANSPARENCY</div>
                     <p>
                       Central residential subsidy estimates use the built-in PM Surya Ghar slab model: ₹30,000 for 1 kW, ₹60,000 for 2 kW, and ₹78,000 capped at 3 kW and above.
                     </p>
                     <p>
-                      State incentive values are configured estimates in this prototype, not live scheme confirmations. C&I mode separates direct residential subsidies from tax/policy benefit estimates.
+                      State incentive values are configured estimates in this prototype, not live scheme confirmations.
                     </p>
                     <a href="https://www.pmsuryaghar.gov.in/consumerFAQ" target="_blank" rel="noreferrer">
                       Official PM Surya Ghar consumer FAQ
                     </a>
                   </div>
+                  <button className="hidden" onClick={handleAnalyzeFutureProfitability}>
+                    <span className="icon">↗</span>
+                    <span className="text">Analyze Future Profitability</span>
+                  </button>
                 </div>
               )}
 
             </div>
           </section>
+          <button className="z-btn massive board-cta" onClick={handleAnalyzeFutureProfitability}>
+            <span className="icon">↗</span>
+            <span className="text">Analyze Future Profitability</span>
+          </button>
+          </div>
         </main>
       </div>
       
       {/* ===================== CSS STYLES (God-Tier V2) ===================== */}
       <style>{`
-        .zenith-root { min-height: 100vh; background-color: ${THEME.palette.void}; color: ${THEME.palette.text.primary}; font-family: ${THEME.typography.sans}; position: relative; overflow: hidden; padding: 20px 20px 40px; display: flex; align-items: center; justify-content: center; }
+        .zenith-root { min-height: 100vh; background-color: ${THEME.palette.void}; color: ${THEME.palette.text.primary}; font-family: ${THEME.typography.sans}; position: relative; overflow-x: hidden; overflow-y: visible; padding: 20px 20px 40px; display: flex; align-items: center; justify-content: center; }
         * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: ${THEME.palette.surface.border} transparent; }
         ::-webkit-scrollbar { width: 6px; } ::-webkit-scrollbar-thumb { background: ${THEME.palette.surface.border}; border-radius: 4px; }
         
@@ -823,13 +1144,14 @@ onChange={(e) => {
         .toggle-pill button.active { background: ${THEME.palette.surface.glassHighlight}; color: #fff; box-shadow: 0 4px 16px rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.15); }
 
         /* Grid */
-        .z-grid { display: flex; gap: 24px; height: calc(100% - 100px); min-height: 0; }
-        .z-panel { width: 360px; flex-shrink: 0; }
-        .z-board { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+        .z-grid { display: grid; grid-template-columns: 360px minmax(0, 1fr); align-items: stretch; gap: 24px; height: auto; min-height: 0; }
+        .z-panel { grid-column: 1; grid-row: 1; width: 100%; flex-shrink: 0; }
+        .z-board-stack { display: contents; }
+        .z-board { grid-column: 2; grid-row: 1; width: 100%; min-width: 0; display: flex; flex-direction: column; }
         .z-panel, .z-board { background: ${THEME.palette.surface.glassBase}; border: 1px solid ${THEME.palette.surface.border}; backdrop-filter: blur(24px); border-radius: 24px; position: relative; overflow: hidden; box-shadow: 0 16px 40px rgba(0,0,0,0.5); }
         .panel-glow-border { position: absolute; top: 0; left: 0; right: 0; height: 1px; background: linear-gradient(90deg, transparent, ${THEME.palette.surface.borderGlow}, transparent); opacity: 0.5; }
         
-        .panel-content, .z-board-content { padding: 32px; overflow-y: auto; }
+        .panel-content, .z-board-content { height: auto; padding: 32px; overflow: visible; }
         .panel-title { font-size: 16px; font-weight: 700; margin: 0 0 24px 0; border-bottom: 1px solid rgba(255,255,255,0.05); padding-bottom: 16px; text-transform: uppercase; letter-spacing: 1px; color: ${THEME.palette.text.intense}; }
 
         /* Form Controls */
@@ -840,6 +1162,17 @@ onChange={(e) => {
         .z-select:focus { border-color: ${THEME.palette.accent.teal}; box-shadow: 0 0 0 2px rgba(16,185,129,0.2); }
         .meta-tag { font-size: 10px; color: ${THEME.palette.accent.cyan}; margin-top: 8px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; }
         .context-note { margin-top: 8px; font-size: 11px; line-height: 1.45; color: ${THEME.palette.text.secondary}; background: rgba(6,182,212,0.06); border: 1px solid rgba(6,182,212,0.14); border-radius: 10px; padding: 10px 12px; }
+        .context-banner { margin-bottom: 22px; font-size: 12px; line-height: 1.45; color: ${THEME.palette.text.secondary}; background: rgba(16,185,129,0.07); border: 1px solid rgba(16,185,129,0.18); border-radius: 14px; padding: 14px 16px; }
+        .context-banner.neutral { background: rgba(148,163,184,0.06); border-color: rgba(148,163,184,0.16); }
+        .context-banner p { margin: 4px 0 0; }
+        .context-kicker { color: ${THEME.palette.accent.teal}; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 4px; }
+        .mode-switch { display: grid; grid-template-columns: 1fr; gap: 8px; margin: -8px 0 22px; }
+        .mode-switch button { width: 100%; border-radius: 10px; border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.32); color: ${THEME.palette.text.secondary}; padding: 10px 12px; font-size: 12px; font-weight: 800; cursor: pointer; transition: all 0.2s ease; }
+        .mode-switch button:hover { border-color: rgba(16,185,129,0.35); color: #fff; }
+        .mode-switch button.active { background: rgba(16,185,129,0.12); border-color: rgba(16,185,129,0.38); color: #fff; }
+        .model-note { margin: -8px 0 22px; font-size: 11px; line-height: 1.45; color: ${THEME.palette.text.secondary}; border-radius: 10px; padding: 10px 12px; }
+        .model-note.imported { background: rgba(16,185,129,0.06); border: 1px solid rgba(16,185,129,0.16); }
+        .model-note.custom { background: rgba(245,158,11,0.07); border: 1px solid rgba(245,158,11,0.18); }
         
         .z-slider { width: 100%; -webkit-appearance: none; background: transparent; height: 6px; border-radius: 3px; outline: none; margin-top: 8px; }
         .z-slider::-webkit-slider-runnable-track { width: 100%; height: 6px; background: rgba(255,255,255,0.1); border-radius: 3px; }
@@ -1002,8 +1335,9 @@ onChange={(e) => {
         .mono { font-family: ${THEME.typography.mono}; }
         
         @media (max-width: 1024px) {
-          .z-grid { flex-direction: column; height: auto; }
-          .z-panel { width: 100%; height: auto; }
+          .z-grid { display: flex; flex-direction: column; height: auto; }
+          .z-panel, .z-board { width: 100%; height: auto; }
+          .z-board-stack { width: 100%; display: flex; flex-direction: column; gap: 24px; }
           .feature-split { flex-direction: column; }
           .tel-grid { grid-template-columns: 1fr; }
         }
@@ -1064,6 +1398,10 @@ onChange={(e) => {
 .transparency-card p {
   margin: 10px 0 0;
 }
+.transparency-card.compact {
+  margin-top: 8px;
+  font-size: 11px;
+}
 .transparency-card a {
   display: inline-block;
   margin-top: 10px;
@@ -1074,6 +1412,12 @@ onChange={(e) => {
 .transparency-card a:hover {
   text-decoration: underline;
 }
+.board-cta {
+  grid-column: 2;
+  grid-row: 2;
+  width: min(690px, 86%);
+  margin: 0 auto;
+}
   .gauge-container {
   transform: scale(1.05);
 }
@@ -1083,9 +1427,8 @@ onChange={(e) => {
 }
   .panel-content {
   padding: 32px;
-  overflow-y: auto;
+  overflow: visible;
   flex: 1;
-  min-height: 0;
 }
   .hs-grid {
   display: grid;

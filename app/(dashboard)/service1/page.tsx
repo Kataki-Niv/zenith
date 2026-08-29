@@ -9,8 +9,9 @@ import {
 } from "@/lib/solarCalculations";
 import { useEffect, useState } from "react";
 import { getInvestmentLabel } from "@/lib/feasibilityScores";
+import { getResidentialTariffModel, type ResidentialTariffModel } from "@/lib/tariffs";
+import { SERVICE_BY_ID } from "@/lib/services";
 
-const TARIFF_PER_KWH = 8;
 const OFFSET_FACTOR = 0.8; // realistic 80% offset
 const SERVICE1_STORAGE_KEY = "service1Data";
 
@@ -94,6 +95,11 @@ function FactorCard({
 }
 
 type Service1StoredData = {
+  source?: "The Payback Pulse";
+  status?: "draft" | "completed";
+  mode?: "user";
+  inputSignature?: string;
+  updatedAt?: number;
   hasCalculated?: boolean;
   location?: string;
   monthlyBill?: number | "";
@@ -110,6 +116,7 @@ type SolarFeasibilityData = {
     longitude: number;
     source: string;
   };
+  tariffModel?: ResidentialTariffModel;
   annualGHI: number;
   annualTemperature: number;
   monsoonGHI: number;
@@ -168,6 +175,55 @@ function getStoredService1Data(): Service1StoredData {
   }
 }
 
+const buildPaybackPulseInputSignature = (location: string, monthlyBill: number | "") =>
+  `${location.trim().toLowerCase()}|${typeof monthlyBill === "number" ? monthlyBill : ""}`;
+
+function isCompletedPaybackPulseData(data: Service1StoredData) {
+  return (
+    data.source === "The Payback Pulse" &&
+    data.status === "completed" &&
+    data.mode === "user" &&
+    data.hasCalculated === true &&
+    typeof data.location === "string" &&
+    data.location.trim().length > 0 &&
+    typeof data.monthlyBill === "number" &&
+    data.monthlyBill > 0 &&
+    data.results !== null &&
+    data.results !== undefined &&
+    data.feasibilityData !== null &&
+    data.feasibilityData !== undefined &&
+    data.inputSignature === buildPaybackPulseInputSignature(data.location, data.monthlyBill)
+  );
+}
+
+function resolveTariffModel(
+  data: SolarFeasibilityData | null
+): ResidentialTariffModel {
+  return data?.tariffModel ?? getResidentialTariffModel(data?.location?.state);
+}
+
+function buildFallbackExplanation({
+  location,
+  monthlyBill,
+  systemSizeKW,
+  paybackYears,
+  investmentLabel,
+}: {
+  location: string;
+  monthlyBill: number;
+  systemSizeKW: number;
+  paybackYears: number;
+  investmentLabel: string;
+}) {
+  return [
+    `${investmentLabel}: This looks like a practical rooftop solar case for ${location}.`,
+    `The model recommends about ${systemSizeKW.toFixed(1)} kW based on a monthly bill of ₹${Math.round(monthlyBill).toLocaleString("en-IN")}.`,
+    `The estimated payback is ${paybackYears.toFixed(1)} years before applying any subsidy benefit.`,
+    "After payback, most savings come from reduced grid electricity purchases.",
+    "Actual results can vary with roof shading, final DISCOM tariff, net-metering terms, and maintenance.",
+  ].join("\n");
+}
+
 export default function Service1Page() {
   const router = useRouter();
   const [showBillUpload, setShowBillUpload] = useState(false);
@@ -182,13 +238,18 @@ export default function Service1Page() {
   const [geminiText, setGeminiText] = useState<string>("Loading explanation...");
   const [isGeminiLoading, setIsGeminiLoading] = useState(false);
   const [isBillLoading, setIsBillLoading] = useState(false);
+  const [completedInputSignature, setCompletedInputSignature] = useState("");
 
   useEffect(() => {
-    setLocation("");
-    setMonthlyBill("");
-    setResults(null);
-    setFeasibilityData(null);
-    setHasCalculated(false);
+    const stored = getStoredService1Data();
+    if (isCompletedPaybackPulseData(stored)) {
+      setLocation(stored.location ?? "");
+      setMonthlyBill(stored.monthlyBill ?? "");
+      setResults(stored.results ?? null);
+      setFeasibilityData(stored.feasibilityData ?? null);
+      setCompletedInputSignature(stored.inputSignature ?? "");
+      setHasCalculated(true);
+    }
     setHasHydrated(true);
   }, []);
 
@@ -205,9 +266,23 @@ export default function Service1Page() {
         results,
         feasibilityData,
         hasCalculated,
+        source: "The Payback Pulse",
+        status: hasCalculated ? "completed" : "draft",
+        mode: "user",
+        inputSignature: hasCalculated ? completedInputSignature : buildPaybackPulseInputSignature(location, monthlyBill),
+        updatedAt: Date.now(),
       })
     );
-  }, [hasHydrated, location, monthlyBill, results, feasibilityData, hasCalculated]);
+  }, [hasHydrated, location, monthlyBill, results, feasibilityData, hasCalculated, completedInputSignature]);
+
+  const invalidateCompletedResult = () => {
+    if (!hasCalculated) return;
+    setHasCalculated(false);
+    setResults(null);
+    setFeasibilityData(null);
+    setGeminiText("");
+    setCompletedInputSignature("");
+  };
 
   return (
     <div className="h-full flex flex-col bg-[#050808] text-gray-200">
@@ -278,9 +353,12 @@ export default function Service1Page() {
   <div className="bg-[#131A1A] border border-[#2A3737] rounded-xl px-4 py-3">
     <input
       type="text"
-      placeholder="e.g. Mumbai, Maharashtra"
+      placeholder="e.g. Mumbai"
       value={location}
-      onChange={(e) => setLocation(e.target.value)}
+      onChange={(e) => {
+        invalidateCompletedResult();
+        setLocation(e.target.value);
+      }}
       className="w-full bg-transparent outline-none text-white placeholder:text-gray-500 text-sm"
     />
   </div>
@@ -301,9 +379,10 @@ export default function Service1Page() {
       type="number"
       placeholder="e.g. ₹2,500"
       value={monthlyBill}
-      onChange={(e) =>
-        setMonthlyBill(e.target.value === "" ? "" : Number(e.target.value))
-      }
+      onChange={(e) => {
+        invalidateCompletedResult();
+        setMonthlyBill(e.target.value === "" ? "" : Number(e.target.value));
+      }}
       className="w-full bg-transparent outline-none text-white placeholder:text-gray-500 text-sm"
     />
   </div>
@@ -356,6 +435,7 @@ try {
   const data = await res.json();
 
   if (data.monthlyBill) {
+    invalidateCompletedResult();
     setMonthlyBill(data.monthlyBill);
     setShowBillUpload(false);
   } else {
@@ -383,7 +463,7 @@ try {
 
 
       <p className="mt-2 text-xs text-[#F3F4F4]/50">
-        AI will extract bill details. You can edit values manually if needed.
+        AI will extract the monthly payable amount. You can edit it manually if needed.
       </p>
     </div>
   )}
@@ -448,9 +528,11 @@ try {
       return;
     }
 
+    const tariffModel = resolveTariffModel(feasibilityResponse);
+
     const calculationResult = calculateSolarBenefits({
       monthlyBill: billAmount,
-      tariffPerKWh: TARIFF_PER_KWH,
+      tariffPerKWh: tariffModel.effectiveRatePerKWh,
       offsetFactor: OFFSET_FACTOR,
       feasibilityScore: feasibilityResponse.feasibilityScore,
       solarProductionPerKWDay: feasibilityResponse.solarProductionPerKWDay,
@@ -461,7 +543,11 @@ try {
     );
 
     setResults(calculationResult);
-    setFeasibilityData(feasibilityResponse);
+    setFeasibilityData({
+      ...feasibilityResponse,
+      tariffModel,
+    });
+    setCompletedInputSignature(buildPaybackPulseInputSignature(location, billAmount));
     setHasCalculated(true);
 
     try {
@@ -478,10 +564,25 @@ try {
       });
 
       const data = await res.json();
-      setGeminiText(data.text);
+      setGeminiText(
+        data.text ||
+          buildFallbackExplanation({
+            location,
+            monthlyBill: billAmount,
+            systemSizeKW: calculationResult.systemSizeKW,
+            paybackYears: calculationResult.paybackYears,
+            investmentLabel,
+          })
+      );
     } catch {
       setGeminiText(
-        "AI explanation temporarily unavailable. Please try again."
+        buildFallbackExplanation({
+          location,
+          monthlyBill: billAmount,
+          systemSizeKW: calculationResult.systemSizeKW,
+          paybackYears: calculationResult.paybackYears,
+          investmentLabel,
+        })
       );
     } finally {
       setIsGeminiLoading(false);
@@ -516,7 +617,7 @@ shadow-none
   {isGeminiLoading ? "Calculating..." : "Calculate Feasibility"}
 </button>
 
-            {hasCalculated && (
+            {false && hasCalculated && (
   <div className="mt-6  rounded-lg bg-[#061E29]/70 border border-[#5F9598]/20 px-4 py-3">
     <p className="text-lg font-medium text-[#7EE081] mb-2 flex items-center gap-2">
       💡 Did you know?
@@ -525,6 +626,44 @@ shadow-none
       India’s solar capacity has grown over <span className="font-medium">30× in the last decade</span>.
       By installing a Zenith-optimized system, you’re contributing to the National Green Grid.
     </p>
+  </div>
+)}
+
+            {hasCalculated && results && feasibilityData && (
+  <div className="mt-4 rounded-lg bg-[#050808]/70 border border-[#5F9598]/20 px-4 py-4">
+    <p className="text-sm font-semibold uppercase tracking-wider text-[#7EE081] mb-3">
+      Model Assumptions
+    </p>
+    <div className="space-y-3 text-sm text-[#F3F4F4]/80 leading-relaxed">
+      <p>
+        The Payback Pulse estimates savings before subsidy, then passes the same system
+        size and tariff context to Subsidy Scout.
+      </p>
+      <div className="grid grid-cols-1 gap-2 text-[10px]">
+        <div className="rounded-md border border-[#5F9598]/20 bg-[#061E29]/50 p-2.5">
+          <p className="text-[10px] uppercase tracking-wider text-[#F3F4F4]/45">Bill offset</p>
+          <p className="mt-0.5 text-sm font-semibold text-[#F3F4F4]">
+            {Math.round(OFFSET_FACTOR * 100)}% target
+          </p>
+        </div>
+        <div className="rounded-md border border-[#5F9598]/20 bg-[#061E29]/50 p-2.5">
+          <p className="text-[10px] uppercase tracking-wider text-[#F3F4F4]/45">Solar yield</p>
+          <p className="mt-0.5 text-sm font-semibold text-[#F3F4F4]">
+            {results.solarProductionPerKWDay.toFixed(2)} kWh/kW/day
+          </p>
+        </div>
+        <div className="rounded-md border border-[#5F9598]/20 bg-[#061E29]/50 p-2.5">
+          <p className="text-[10px] uppercase tracking-wider text-[#F3F4F4]/45">Panel size</p>
+          <p className="mt-0.5 text-sm font-semibold text-[#F3F4F4]">550 W modules</p>
+        </div>
+        <div className="rounded-md border border-[#5F9598]/20 bg-[#061E29]/50 p-2.5">
+          <p className="text-[10px] uppercase tracking-wider text-[#F3F4F4]/45">Tariff basis</p>
+          <p className="mt-0.5 text-sm font-semibold text-[#F3F4F4]">
+            ₹{resolveTariffModel(feasibilityData).effectiveRatePerKWh.toFixed(2)}/kWh
+          </p>
+        </div>
+      </div>
+    </div>
   </div>
 )}
 
@@ -560,11 +699,21 @@ shadow-none
   {/* TOP SUMMARY */}
   <div>
    <p className="text-sm uppercase tracking-wider text-slate-400">
-      Potential Monthly Savings
+      Estimated Monthly Savings Before Subsidy
     </p>
     <h2 className="text-4xl font-bold text-[#7EE081] mt-1">
       ₹{results ? Math.round(results.annualSavings / 12).toLocaleString() : "--"}
     </h2>
+    {feasibilityData && (
+      <div className="mt-3 text-xs text-[#F3F4F4]/55 leading-relaxed">
+        <p>
+          Gross estimate before subsidy • Tariff assumption:{" "}
+          {resolveTariffModel(feasibilityData).regionLabel} @ ₹
+          {resolveTariffModel(feasibilityData).effectiveRatePerKWh.toFixed(2)}/kWh
+        </p>
+        <p>{resolveTariffModel(feasibilityData).note}</p>
+      </div>
+    )}
   </div>
 
   {/* METRICS GRID */}
@@ -577,7 +726,8 @@ shadow-none
     title="Solar Panels"
     value={
       results ? `${results.numberOfPanels} Panels` : "--"
-    } highlight
+    }
+    highlight
   />
 
   {/* System Size */}
@@ -607,7 +757,9 @@ shadow-none
       results
         ? `₹${Math.round(results.annualSavings).toLocaleString()}`
         : "--"
-    } highlight
+    }
+    subtitle="Net of modeled 1% yearly maintenance"
+    highlight
     
   />
 
@@ -617,6 +769,7 @@ shadow-none
     value={
       results ? `${results.paybackYears.toFixed(1)} yrs` : "--"
     }
+    subtitle="Based on pre-subsidy project cost"
   />
 
   {/* 25 Year Profit */}
@@ -627,6 +780,7 @@ shadow-none
         ? `₹${Math.round(results.lifetimeProfit).toLocaleString()}`
         : "--"
     }
+    subtitle="25-year net projection after system cost"
   />
 
 </div>
@@ -723,11 +877,23 @@ shadow-none
   <>
   <button
   onClick={() => {
-    if (!results) return;
+    if (!results || !feasibilityData) return;
+    const tariffPerKWh = resolveTariffModel(feasibilityData).effectiveRatePerKWh;
+    const resolvedLocation = feasibilityData.location;
+    const params = new URLSearchParams({
+      kw: String(results.systemSizeKW),
+      tariff: String(tariffPerKWh),
+      sun: String(results.solarProductionPerKWDay),
+      bill: String(monthlyBill),
+      cost: String(results.installationCost),
+      savings: String(results.annualSavings),
+      location,
+      city: resolvedLocation.city,
+      state: resolvedLocation.state,
+      country: "India",
+    });
 
-    router.push(
-      `/service2?kw=${results.systemSizeKW}&tariff=${TARIFF_PER_KWH}&sun=${results.solarProductionPerKWDay}&bill=${monthlyBill}&location=${encodeURIComponent(location)}`
-    );
+    router.push(`${SERVICE_BY_ID.service2.href}?${params.toString()}`);
   }}
   className="
    lg:col-span-3 lg:col-start-3
@@ -742,31 +908,7 @@ text-slate-950
 transition-all
   "
 >
-  📈 Analyze Future Profitability
-</button>
-  <button
-  onClick={() => {
-    if (!results) return;
-
-    router.push(
-      `/service3?kw=${results.systemSizeKW}&tariff=${TARIFF_PER_KWH}&bill=${monthlyBill}&location=${encodeURIComponent(location)}`
-    );
-  }}
-  className="
-   lg:col-span-3 lg:col-start-3
-   w-full mt-3
-rounded-full
-px-6 py-3
-flex items-center justify-center gap-3
-font-semibold tracking-wide uppercase
-bg-slate-900
-hover:bg-slate-800
-border border-emerald-500/40
-text-emerald-300
-transition-all
-  "
->
-  Check Subsidy Eligibility
+  CHECK SUBSIDY ELIGIBILITY
 </button>
   </>
 )}

@@ -1,4 +1,4 @@
-// Service 4 - deterministic rooftop solar calculations
+// Photon Hunter - deterministic rooftop solar calculations
 
 export const ROOFTOP_USABLE_ROOF_FACTOR = 0.58;
 export const ROOFTOP_MODULE_FOOTPRINT_SQFT = 21;

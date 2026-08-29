@@ -1,5 +1,7 @@
 "use client";
 
+/* eslint-disable react-hooks/immutability, react-hooks/purity */
+
 import { useRef, useState, useCallback, useMemo, Suspense } from "react";
 import type { ComponentProps } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
@@ -7,6 +9,7 @@ import {
   PerspectiveCamera,
   Billboard,
   Text,
+  OrbitControls,
 } from "@react-three/drei";
 import { EffectComposer, Bloom, Vignette } from "@react-three/postprocessing";
 import * as THREE from "three";
@@ -17,6 +20,7 @@ interface ModuleConfig {
   id: number;
   name: string;
   shortName: string;
+  subtitle: string;
   desc: string;
   angle: number;
   orbitRadius: number;
@@ -33,7 +37,6 @@ interface NodeProps {
   onHover: (id: number | null) => void;
   orbitAngle: number;
   orbitRadius: number;
-  time: number;
 }
 
 interface TooltipProps {
@@ -64,75 +67,131 @@ function SafeText({ font, ...props }: TextProps) {
 const MODULES: ModuleConfig[] = [
   {
     id: 0,
-    name: "F.S SCORE",
+    name: "THE PAYBACK PULSE",
     shortName: "F.S SCORE",
-    desc: "Analyzes rooftop size, solar irradiance, electricity usage, ROI, payback period, and lifetime savings to compute a viability score.",
+    subtitle: "Solar feasibility and payback analysis",
+    desc: "Uses your location, NASA POWER solar data, and electricity bill to estimate system size, costs, savings, payback, lifetime profit, and overall solar feasibility.",
     angle: Math.PI * 1.92,
     orbitRadius: 3.1,
     color: "#ff6e00",
     colorHex: 0xff6e00,
     emissiveHex: 0xff3300,
     cardIcon: "layers",
-    cardDesc: `1. The user uploads their electricity bill or enters monthly usage details.
-2. Zenith analyzes consumption patterns using AI-assisted parsing.
-3. The system calculates the optimal solar system size and required panels.
-4. It estimates installation cost, annual savings, and return on investment.
-5. A final feasibility score is generated to indicate viability.
-6. Gemini provides a clear explanation and recommendation on whether installing solar is financially beneficial.`,
+    cardDesc: `1. The user enters a monthly electricity bill amount or uploads a bill image for AI-assisted amount extraction.
+2. If a bill image is uploaded, Gemini attempts to extract the monthly payable amount; otherwise the entered bill value is used directly.
+3. Zenith uses the user's location and NASA POWER solar and climate data to estimate local solar production conditions.
+4. The system estimates a recommended solar system size, panel count, installation cost, annual savings, and payback period.
+5. A feasibility score and long-term profit estimate are generated from the modeled results.
+6. When Gemini is configured, it provides a plain-language explanation of the calculated payback and investment attractiveness.`,
   },
   {
     id: 1,
-    name: "FUTURE POTENTIAL",
-    shortName: "FUTURE POTENTIAL",
-    desc: "10-20 year electricity inflation modeling, carbon offset projections, and long-term ROI forecasting with live scenario analysis.",
+    name: "THE SUBSIDY SCOUT",
+    shortName: "GOV. SUBSIDY",
+    subtitle: "Subsidy and policy-benefit estimates",
+    desc: "Estimates applicable central and configured state incentives, models policy-related benefits, and shows how they affect projected solar costs and returns.",
     angle: Math.PI * 0.18,
     orbitRadius: 3.55,
-    color: "#00d4aa",
-    colorHex: 0x00d4aa,
-    emissiveHex: 0x009977,
-    cardIcon: "chart",
-    cardDesc: `1. The system takes outputs from the feasibility engine as input.
-2. It models long-term performance over a 20-25 year period.
-3. Real-world factors like tariff growth and panel degradation are applied.
-4. Financial metrics such as NPV and IRR are calculated.
-5. The user receives a projection of long-term returns and profitability.
-6. Gemini provides insights on whether the investment is strong and sustainable over time.`,
-  },
-  {
-    id: 2,
-    name: "GOV. SUBSIDY",
-    shortName: "GOV. SUBSIDY",
-    desc: "Detects eligibility for PM Surya Ghar Yojana, calculates subsidy slabs, net metering credits, and guides documentation.",
-    angle: Math.PI * 0.92,
-    orbitRadius: 3.05,
     color: "#3b8fff",
     colorHex: 0x3b8fff,
     emissiveHex: 0x0044cc,
     cardIcon: "document",
-    cardDesc: `1. The system checks eligibility for government schemes like PM Surya Ghar.
-2. It calculates applicable central and state subsidies.
-3. The installation cost is adjusted based on incentives.
-4. The payback period is recalculated with subsidy benefits included.
-5. The user is shown the true cost after subsidies are applied.
-6. Gemini explains how subsidies improve affordability and impact overall returns.`,
+    cardDesc: `1. The system estimates residential subsidy applicability from project type, system size, and selected jurisdiction.
+2. It calculates central subsidy estimates and configured state incentive estimates for supported jurisdictions.
+3. Residential and commercial projects are handled differently, with commercial projects modeling applicable tax-policy benefits separately.
+4. The projected installation cost and modeled incentives are combined to estimate the financial impact.
+5. The user is shown an estimated net system cost after modeled incentives are applied.
+6. When Gemini is configured, it explains the modeled subsidy or policy-benefit result and includes eligibility limitations.`,
+  },
+  {
+    id: 2,
+    name: "THE 20 YEAR VISION",
+    shortName: "FUTURE POTENTIAL",
+    subtitle: "Long-term solar investment forecasting",
+    desc: "Models a 20-year solar scenario using tariff escalation, system degradation, storage assumptions, financial metrics, and environmental impact estimates.",
+    angle: Math.PI * 0.92,
+    orbitRadius: 3.05,
+    color: "#00d4aa",
+    colorHex: 0x00d4aa,
+    emissiveHex: 0x009977,
+    cardIcon: "chart",
+    cardDesc: `1. The system takes the modeled solar investment scenario as input.
+2. It projects financial performance over a 20-year period.
+3. The model applies configurable tariff escalation, O&M inflation, storage assumptions, and annual solar capacity degradation.
+4. Financial metrics such as NPV, IRR, and payback period are calculated.
+5. Environmental impact estimates, including carbon offset, are modeled alongside the financial results.
+6. When the user clicks Ask AI and Gemini is configured, Zenith generates a short explanation of the modeled financial results.`,
   },
   {
     id: 3,
-    name: "ROOFTOP ANALYSIS",
+    name: "THE PHOTON HUNTER",
     shortName: "ROOFTOP ANALYSIS",
-    desc: "Performs roof orientation analysis, shadow detection, structural load capacity checks, and AI-optimized solar panel layout.",
+    subtitle: "OpenCV-assisted rooftop solar analysis",
+    desc: "Uses rooftop video analysis and user calibration to estimate roof area, then models panel capacity, solar generation, coverage, and installation feasibility.",
     angle: Math.PI * 0.65,
     orbitRadius: 3.25,
     color: "#a855f7",
     colorHex: 0xa855f7,
     emissiveHex: 0x7020cc,
     cardIcon: "roof",
-    cardDesc: `1. The user uploads a rooftop image or video.
-2. The system analyzes the rooftop using computer vision techniques.
-3. It detects usable area and identifies obstructions.
-4. Solar panel placement is simulated based on orientation and sunlight.
-5. The system estimates energy generation potential for the rooftop.
-6. Gemini provides a summary of rooftop suitability and installation feasibility.`,
+    cardDesc: `1. The user uploads a rooftop video for OpenCV-assisted analysis.
+2. The system analyzes sampled video frames using computer vision to identify a candidate roof boundary.
+3. The user calibrates the detected roof area using a known real-world measurement, allowing the system to estimate the roof's physical area.
+4. Zenith applies a usable-area assumption and estimates the number of solar panels and system capacity the rooftop can support.
+5. Panel placement, solar exposure, and energy generation are simulated using latitude-based orientation, solar-position calculations, selected panel hardware, and model-based loss assumptions.
+6. Zenith presents a model-based rooftop feasibility summary, including estimated roof area, panel capacity, annual generation, coverage, and analysis limitations.`,
+  },
+  {
+    id: 4,
+    name: "THE GRID GUARDIAN",
+    shortName: "GRID GUARDIAN",
+    subtitle: "Simulated neighborhood energy optimization",
+    desc: "Uses Lumen Logic, Zenith's linear-programming optimization engine, to simulate cost-optimized energy sharing across a fixed five-home neighborhood network.",
+    angle: Math.PI * 1.34,
+    orbitRadius: 3.42,
+    color: "#facc15",
+    colorHex: 0xfacc15,
+    emissiveHex: 0xf59e0b,
+    cardIcon: "grid",
+    cardDesc: `1. The user configures a simulated five-home neighborhood energy network.
+2. Household solar generation, electricity demand, and battery contribution values are defined, allowing surplus or deficit to be inferred.
+3. Grid electricity pricing and peer-to-peer energy-sharing prices are set for the simulation.
+4. Lumen Logic, Zenith's linear-programming optimization engine, uses PuLP to minimize simulated energy costs across the fixed five-home network.
+5. The simulation visualizes optimized energy flows between homes and shows metrics such as shared energy, savings, efficiency, and grid imports.
+6. The results provide a demonstration of how coordinated energy sharing could improve energy use and costs in a simulated neighborhood microgrid.`,
+  },
+];
+
+const DECISION_LAYER_CARDS = [
+  {
+    id: 0,
+    title: "THE PAYBACK PULSE",
+    color: MODULES[0].color,
+    cardDesc: MODULES[0].cardDesc,
+  },
+  {
+    id: 1,
+    title: "THE SUBSIDY SCOUT",
+    color: MODULES[1].color,
+    cardDesc: MODULES[1].cardDesc,
+  },
+  {
+    id: 2,
+    title: "THE 20 YEAR VISION",
+    color: MODULES[2].color,
+    cardDesc: MODULES[2].cardDesc,
+  },
+  {
+    id: 3,
+    title: "THE PHOTON HUNTER",
+    color: MODULES[3].color,
+    cardDesc: MODULES[3].cardDesc,
+  },
+  {
+    id: 4,
+    title: "THE GRID GUARDIAN",
+    color: MODULES[4].color,
+    cardDesc: MODULES[4].cardDesc,
   },
 ];
 
@@ -141,6 +200,7 @@ const NODE_HEIGHTS: Record<number, number> = {
   1: 0.06,
   2: -0.52,
   3: 0.26,
+  4: -0.08,
 };
 
 const LABEL_CONFIG: Record<
@@ -151,6 +211,7 @@ const LABEL_CONFIG: Record<
   1: { offset: [1.05, -0.05, 0], align: "left" },
   2: { offset: [0, -1.05, 0], align: "center" },
   3: { offset: [-1.1, 0.25, 0], align: "right" },
+  4: { offset: [-1.04, -0.08, 0], align: "right" },
 };
 
 // --- Utilities ---
@@ -215,8 +276,19 @@ function Tooltip({ module }: TooltipProps) {
       <div
         style={{
           fontSize: "12px",
+          lineHeight: 1.5,
+          color: module.color,
+          marginBottom: "10px",
+          fontWeight: 700,
+        }}
+      >
+        {module.subtitle}
+      </div>
+      <div
+        style={{
+          fontSize: "12px",
           lineHeight: 1.6,
-          color: "rgba(255,255,255,0.6)",
+          color: "rgba(255,255,255,0.62)",
           marginBottom: "12px",
         }}
       >
@@ -244,7 +316,7 @@ function Tooltip({ module }: TooltipProps) {
             display: "inline-block",
           }}
         />
-        {module.cardDesc}
+        Service overview
       </div>
     </div>
   );
@@ -358,20 +430,28 @@ function SolarSphere({ isAnyHovered }: { isAnyHovered: boolean }) {
 
 function ConnectionLine({
   start,
-  end,
   color,
   isHovered,
   idx,
+  orbitAngle,
+  orbitRadius,
+  moduleId,
 }: {
   start: THREE.Vector3;
-  end: THREE.Vector3;
   color: number;
   isHovered: boolean;
   idx: number;
+  orbitAngle: number;
+  orbitRadius: number;
+  moduleId: number;
 }) {
   const lineRef = useRef<THREE.Line>(null!);
+  const angleRef = useRef(orbitAngle);
 
-  const points = useMemo(() => [start, end], [start.x, start.y, start.z, end.x, end.y, end.z]);
+  const points = useMemo(
+    () => [start, nodePosition(orbitAngle, orbitRadius, 0, moduleId)],
+    [start, orbitAngle, orbitRadius, moduleId]
+  );
   const geometry = useMemo(() => {
     const geo = new THREE.BufferGeometry().setFromPoints(points);
     return geo;
@@ -379,6 +459,14 @@ function ConnectionLine({
 
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime();
+    angleRef.current += ORBIT_SPEED;
+
+    const end = nodePosition(angleRef.current, orbitRadius, t, moduleId);
+    const position = geometry.getAttribute("position") as THREE.BufferAttribute;
+    position.setXYZ(0, start.x, start.y, start.z);
+    position.setXYZ(1, end.x, end.y, end.z);
+    position.needsUpdate = true;
+
     if (lineRef.current) {
       const mat = lineRef.current.material as THREE.LineBasicMaterial;
       const baseOpacity = 0.12 + 0.18 * (0.5 + 0.5 * Math.sin(t * 1.7 + idx * 1.15));
@@ -586,16 +674,186 @@ function RooftopNode({ isHovered, color, emissive }: { isHovered: boolean; color
   );
 }
 
-// --- Module Node (orbital wrapper) ---
+// --- Grid Guardian Node ---
 
-function ModuleNode({ config, isHovered, onHover, orbitAngle, orbitRadius, time }: NodeProps) {
+const GRID_GUARDIAN_POINTS = [
+  new THREE.Vector3(0, 0.08, 0),
+  new THREE.Vector3(-0.54, 0.34, -0.18),
+  new THREE.Vector3(0.52, 0.28, -0.12),
+  new THREE.Vector3(-0.42, -0.28, 0.18),
+  new THREE.Vector3(0.48, -0.24, 0.14),
+];
+
+const GRID_GUARDIAN_EDGES = [
+  [0, 1],
+  [0, 2],
+  [0, 3],
+  [0, 4],
+  [1, 2],
+  [3, 4],
+] as const;
+
+function EnergyLink({
+  start,
+  end,
+  color,
+  isHovered,
+}: {
+  start: THREE.Vector3;
+  end: THREE.Vector3;
+  color: number;
+  isHovered: boolean;
+}) {
+  const lineRef = useRef<THREE.Line>(null!);
+  const geometry = useMemo(() => new THREE.BufferGeometry().setFromPoints([start, end]), [start, end]);
+
+  useFrame(({ clock }) => {
+    if (!lineRef.current) return;
+    const mat = lineRef.current.material as THREE.LineBasicMaterial;
+    const shimmer = 0.32 + 0.16 * Math.sin(clock.getElapsedTime() * 2.2 + start.x * 5);
+    mat.opacity = lerp(mat.opacity, isHovered ? 0.78 : shimmer, 0.08);
+  });
+
+  return (
+    <primitive
+      object={new THREE.Line(
+        geometry,
+        new THREE.LineBasicMaterial({
+          color,
+          transparent: true,
+          opacity: 0.36,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      )}
+      ref={lineRef}
+    />
+  );
+}
+
+function GridGuardianNode({ isHovered, color, emissive }: { isHovered: boolean; color: number; emissive: number }) {
   const groupRef = useRef<THREE.Group>(null!);
-  const ringRef = useRef<THREE.Mesh>(null!);
-
-  const targetPos = nodePosition(orbitAngle, orbitRadius, time, config.id);
+  const nodeRefs = useRef<THREE.Mesh[]>([]);
+  const pulseRefs = useRef<THREE.Mesh[]>([]);
 
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime();
+
+    if (groupRef.current) {
+      groupRef.current.rotation.y = Math.sin(t * 0.45) * 0.18;
+      groupRef.current.position.y = Math.sin(t * 1.05) * 0.04;
+    }
+
+    nodeRefs.current.forEach((node, i) => {
+      if (!node) return;
+      const pulse = 1 + 0.04 * Math.sin(t * 2.4 + i * 0.8) + (isHovered ? 0.06 : 0);
+      node.scale.setScalar(pulse);
+      const mat = node.material as THREE.MeshStandardMaterial;
+      mat.emissiveIntensity = isHovered ? 0.9 : 0.36 + 0.16 * Math.sin(t * 2 + i);
+    });
+
+    pulseRefs.current.forEach((pulse, i) => {
+      if (!pulse) return;
+      const [from, to] = GRID_GUARDIAN_EDGES[i % GRID_GUARDIAN_EDGES.length];
+      const progress = (t * 0.34 + i * 0.19) % 1;
+      pulse.position.lerpVectors(GRID_GUARDIAN_POINTS[from], GRID_GUARDIAN_POINTS[to], progress);
+      const mat = pulse.material as THREE.MeshStandardMaterial;
+      mat.emissiveIntensity = isHovered ? 1.8 : 1.15;
+    });
+  });
+
+  return (
+    <group ref={groupRef}>
+      <mesh rotation={[Math.PI / 2, 0, 0]}>
+        <torusGeometry args={[0.62, 0.018, 8, 64]} />
+        <meshBasicMaterial
+          color={color}
+          transparent
+          opacity={isHovered ? 0.46 : 0.24}
+          blending={THREE.AdditiveBlending}
+          depthWrite={false}
+        />
+      </mesh>
+
+      {GRID_GUARDIAN_EDGES.map(([from, to]) => (
+        <EnergyLink
+          key={`${from}-${to}`}
+          start={GRID_GUARDIAN_POINTS[from]}
+          end={GRID_GUARDIAN_POINTS[to]}
+          color={color}
+          isHovered={isHovered}
+        />
+      ))}
+
+      {GRID_GUARDIAN_POINTS.map((point, i) => (
+        <group key={i} position={point}>
+          <mesh
+            ref={(el) => {
+              if (el) nodeRefs.current[i] = el;
+            }}
+          >
+            <sphereGeometry args={[i === 0 ? 0.15 : 0.095, 20, 20]} />
+            <meshStandardMaterial
+              color={color}
+              emissive={emissive}
+              emissiveIntensity={i === 0 ? 0.75 : 0.35}
+              roughness={0.18}
+              metalness={0.75}
+            />
+          </mesh>
+          {i > 0 && (
+            <mesh position={[0, -0.105, 0]} scale={[1, 0.7, 1]}>
+              <coneGeometry args={[0.13, 0.16, 4, 1]} />
+              <meshStandardMaterial
+                color={0x17120a}
+                emissive={emissive}
+                emissiveIntensity={isHovered ? 0.28 : 0.12}
+                roughness={0.45}
+                metalness={0.55}
+              />
+            </mesh>
+          )}
+        </group>
+      ))}
+
+      {GRID_GUARDIAN_EDGES.slice(0, 5).map((_, i) => (
+        <mesh
+          key={i}
+          ref={(el) => {
+            if (el) pulseRefs.current[i] = el;
+          }}
+        >
+          <sphereGeometry args={[0.04, 12, 12]} />
+          <meshStandardMaterial
+            color={color}
+            emissive={emissive}
+            emissiveIntensity={1.2}
+            roughness={0.05}
+            metalness={0.85}
+          />
+        </mesh>
+      ))}
+    </group>
+  );
+}
+
+// --- Module Node (orbital wrapper) ---
+
+function ModuleNode({ config, isHovered, onHover, orbitAngle, orbitRadius }: NodeProps) {
+  const groupRef = useRef<THREE.Group>(null!);
+  const ringRef = useRef<THREE.Mesh>(null!);
+  const angleRef = useRef(orbitAngle);
+
+  const initialPosition = useMemo(
+    () => nodePosition(orbitAngle, orbitRadius, 0, config.id),
+    [config.id, orbitAngle, orbitRadius]
+  );
+
+  useFrame(({ clock }) => {
+    const t = clock.getElapsedTime();
+    angleRef.current += ORBIT_SPEED;
+    const targetPos = nodePosition(angleRef.current, orbitRadius, t, config.id);
+
     if (groupRef.current) {
       groupRef.current.position.lerp(targetPos, 0.06);
       const targetScale = isHovered ? 1.15 : 1.0;
@@ -614,9 +872,10 @@ function ModuleNode({ config, isHovered, onHover, orbitAngle, orbitRadius, time 
 
   const nodeMap: Record<number,React.ReactNode> = {
     0: <FSScoreNode isHovered={isHovered} color={config.colorHex} emissive={config.emissiveHex} />,
-    1: <FuturePotentialNode isHovered={isHovered} color={config.colorHex} emissive={config.emissiveHex} />,
-    2: <GovSubsidyNode isHovered={isHovered} color={config.colorHex} emissive={config.emissiveHex} />,
+    1: <GovSubsidyNode isHovered={isHovered} color={config.colorHex} emissive={config.emissiveHex} />,
+    2: <FuturePotentialNode isHovered={isHovered} color={config.colorHex} emissive={config.emissiveHex} />,
     3: <RooftopNode isHovered={isHovered} color={config.colorHex} emissive={config.emissiveHex} />,
+    4: <GridGuardianNode isHovered={isHovered} color={config.colorHex} emissive={config.emissiveHex} />,
   };
 
   const labelConfig = LABEL_CONFIG[config.id] ?? { offset: [0, 1.05, 0], align: "center" };
@@ -628,7 +887,7 @@ function ModuleNode({ config, isHovered, onHover, orbitAngle, orbitRadius, time 
       : "center";
 
   return (
-    <group ref={groupRef} position={targetPos}>
+    <group ref={groupRef} position={initialPosition}>
       {/* Glow ring beneath */}
       <mesh ref={ringRef} position={[0, -0.8, 0]} rotation={[Math.PI / 2, 0, 0]}>
         <torusGeometry args={[0.55, 0.035, 8, 52]} />
@@ -677,8 +936,9 @@ function ModuleNode({ config, isHovered, onHover, orbitAngle, orbitRadius, time 
           textAlign={anchorX}
         >
           {config.id === 0 ? "Benefit Analysis" :
-           config.id === 1 ? "Forecast" :
-           config.id === 2 ? "Eligibility Intel" : "Technical Optimizer"}
+           config.id === 1 ? "Eligibility Intel" :
+           config.id === 2 ? "Forecast" :
+           config.id === 3 ? "Technical Optimizer" : "Network Optimizer"}
         </SafeText>
       </Billboard>
     </group>
@@ -688,25 +948,6 @@ function ModuleNode({ config, isHovered, onHover, orbitAngle, orbitRadius, time 
 // --- Orbital Angles Manager ---
 
 function OrbitalSystem({ hoveredId, onHover }: { hoveredId: number | null; onHover: (id: number | null) => void }) {
-  const anglesRef = useRef(MODULES.map((m) => m.angle));
-  const timeRef = useRef(0);
-  const [, forceUpdate] = useState(0);
-  const positionsRef = useRef(
-    MODULES.map((m) => nodePosition(m.angle, m.orbitRadius ?? DEFAULT_ORBIT_RADIUS, 0, m.id))
-  );
-  const tick = useRef(0);
-
-  useFrame(({ clock }) => {
-    const t = clock.getElapsedTime();
-    timeRef.current = t;
-    anglesRef.current = anglesRef.current.map((a) => a + ORBIT_SPEED);
-    positionsRef.current = anglesRef.current.map((a, i) =>
-      nodePosition(a, MODULES[i].orbitRadius ?? DEFAULT_ORBIT_RADIUS, t, MODULES[i].id)
-    );
-    tick.current++;
-    if (tick.current % 1 === 0) forceUpdate((n) => n + 1);
-  });
-
   return (
     <>
       {MODULES.map((mod, i) => (
@@ -715,16 +956,17 @@ function OrbitalSystem({ hoveredId, onHover }: { hoveredId: number | null; onHov
             config={mod}
             isHovered={hoveredId === mod.id}
             onHover={onHover}
-            orbitAngle={anglesRef.current[i]}
+            orbitAngle={mod.angle}
             orbitRadius={mod.orbitRadius ?? DEFAULT_ORBIT_RADIUS}
-            time={timeRef.current}
           />
           <ConnectionLine
             start={new THREE.Vector3(0, 0, 0)}
-            end={positionsRef.current[i]}
             color={mod.colorHex}
             isHovered={hoveredId === mod.id}
             idx={i}
+            orbitAngle={mod.angle}
+            orbitRadius={mod.orbitRadius ?? DEFAULT_ORBIT_RADIUS}
+            moduleId={mod.id}
           />
         </group>
       ))}
@@ -734,9 +976,11 @@ function OrbitalSystem({ hoveredId, onHover }: { hoveredId: number | null; onHov
 
 // --- Camera Controller ---
 
-function CameraController({ hoveredId }: { hoveredId: number | null }) {
+function CameraController({ hoveredId, isUserControlled }: { hoveredId: number | null; isUserControlled: boolean }) {
   const { camera } = useThree();
   useFrame(({ clock }) => {
+    if (isUserControlled) return;
+
     const t = clock.getElapsedTime();
     const targetZ = hoveredId !== null ? 7.1 : 8.4;
     const driftX = Math.sin(t * 0.12) * 0.35;
@@ -846,24 +1090,24 @@ function InfoCards({ hoveredId }: InfoCardsProps) {
 
       <div
         style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+          display: "flex",
+          flexDirection: "column",
           gap: "16px",
           maxWidth: "1120px",
           margin: "0 auto",
         }}
       >
-        {MODULES.map((mod) => {
-          const isActive = hoveredId === mod.id;
+        {DECISION_LAYER_CARDS.map((card) => {
+          const isActive = hoveredId === card.id;
           return (
             <div
-              key={mod.id}
+              key={card.id}
               style={{
                 borderRadius: "16px",
-                padding: "18px 18px 20px",
+                padding: "20px 24px",
                 background: "rgba(255,255,255,0.03)",
-                border: `1px solid ${isActive ? mod.color : "rgba(255,255,255,0.08)"}`,
-                boxShadow: isActive ? `0 12px 24px rgba(0,0,0,0.45), 0 0 18px ${mod.color}22` : "0 10px 20px rgba(0,0,0,0.35)",
+                border: `1px solid ${isActive ? card.color : "rgba(255,255,255,0.08)"}`,
+                boxShadow: isActive ? `0 12px 24px rgba(0,0,0,0.45), 0 0 18px ${card.color}22` : "0 10px 20px rgba(0,0,0,0.35)",
                 transform: isActive ? "translateY(-4px)" : "translateY(0)",
                 transition: "transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease",
               }}
@@ -878,34 +1122,34 @@ function InfoCards({ hoveredId }: InfoCardsProps) {
               >
                 <div
                   style={{
-                    fontSize: "11px",
+                    fontSize: "16px",
                     letterSpacing: "3px",
                     textTransform: "uppercase",
-                    color: mod.color,
+                    color: card.color,
                     fontWeight: 700,
                   }}
                 >
-                  {mod.shortName}
+                  {card.title}
                 </div>
                 <div
                   style={{
                     width: "10px",
                     height: "10px",
                     borderRadius: "999px",
-                    background: mod.color,
-                    boxShadow: `0 0 8px ${mod.color}`,
+                    background: card.color,
+                    boxShadow: `0 0 8px ${card.color}`,
                   }}
                 />
               </div>
               <div
                 style={{
-                  fontSize: "12px",
+                  fontSize: "15px",
                   color: "rgba(255,255,255,0.6)",
-                  lineHeight: 1.7,
+                  lineHeight: 1.85,
                   whiteSpace: "pre-line",
                 }}
               >
-                {mod.cardDesc}
+                {card.cardDesc}
               </div>
             </div>
           );
@@ -919,12 +1163,13 @@ function InfoCards({ hoveredId }: InfoCardsProps) {
 
 export default function SolarDecisionOverview() {
   const [hoveredId, setHoveredId] = useState<number | null>(null);
+  const [isUserControlled, setIsUserControlled] = useState(false);
 
   const handleHover = useCallback((id: number | null) => {
     setHoveredId(id);
   }, []);
 
-  const hoveredModule = hoveredId !== null ? MODULES[hoveredId] : null;
+  const hoveredModule = hoveredId !== null ? MODULES.find((mod) => mod.id === hoveredId) ?? null : null;
 
   return (
     <div
@@ -940,7 +1185,7 @@ export default function SolarDecisionOverview() {
       {/* -- Hero -- */}
       <div
         style={{
-          padding: "72px 24px 52px",
+          padding: "112px 24px 52px",
           textAlign: "center",
         }}
       >
@@ -1008,7 +1253,18 @@ export default function SolarDecisionOverview() {
           onCreated={({ gl }) => gl.setClearColor("#050505", 1)}
         >
           <PerspectiveCamera makeDefault position={[0, 3.4, 8.6]} fov={48} near={0.1} far={120} />
-          <CameraController hoveredId={hoveredId} />
+          <CameraController hoveredId={hoveredId} isUserControlled={isUserControlled} />
+          <OrbitControls
+            enablePan={false}
+            enableZoom={false}
+            enableDamping
+            dampingFactor={0.08}
+            rotateSpeed={0.55}
+            minPolarAngle={Math.PI * 0.2}
+            maxPolarAngle={Math.PI * 0.62}
+            target={[0, 0.1, 0]}
+            onStart={() => setIsUserControlled(true)}
+          />
 
           <SceneEnvironment />
           <SolarSphere isAnyHovered={hoveredId !== null} />

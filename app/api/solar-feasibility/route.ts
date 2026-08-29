@@ -6,6 +6,7 @@ import {
   type ResolvedLocation,
   validateMonthlyClimateValues,
 } from "@/lib/feasibilityScores";
+import { getResidentialTariffModel } from "@/lib/tariffs";
 
 const NASA_POWER_URL =
   "https://power.larc.nasa.gov/api/temporal/climatology/point";
@@ -72,9 +73,11 @@ export async function POST(req: Request): Promise<Response> {
     const resolvedLocation = await resolveIndianLocation(location);
     const nasa = await fetchNasaPowerClimate(resolvedLocation);
     const feasibility = calculateEnvironmentalFeasibility(nasa.climateData);
+    const tariffModel = getResidentialTariffModel(resolvedLocation.state);
 
     return Response.json({
       location: resolvedLocation,
+      tariffModel,
       annualGHI: feasibility.annualGHI,
       annualTemperature: feasibility.annualTemperature,
       monsoonGHI: feasibility.monsoonGHI,

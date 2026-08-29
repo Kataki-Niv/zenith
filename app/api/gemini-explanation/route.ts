@@ -1,70 +1,114 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
+type ExplanationRequest = {
+  location?: unknown;
+  monthlyBill?: unknown;
+  systemSizeKW?: unknown;
+  paybackYears?: unknown;
+  investmentLabel?: unknown;
+};
+
+function asFiniteNumber(value: unknown) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function buildFallbackExplanation(body: ExplanationRequest) {
+  const location =
+    typeof body.location === "string" && body.location.trim()
+      ? body.location.trim()
+      : "this location";
+  const monthlyBill = asFiniteNumber(body.monthlyBill);
+  const systemSizeKW = asFiniteNumber(body.systemSizeKW);
+  const paybackYears = asFiniteNumber(body.paybackYears);
+  const investmentLabel =
+    typeof body.investmentLabel === "string" && body.investmentLabel.trim()
+      ? body.investmentLabel.trim().toUpperCase()
+      : "GOOD";
+
+  return [
+    `${investmentLabel}: This appears to be a practical rooftop solar case for ${location}.`,
+    `The model recommends about ${
+      systemSizeKW !== null ? systemSizeKW.toFixed(1) : "the shown"
+    } kW based on ${
+      monthlyBill !== null
+        ? `a monthly bill of INR ${Math.round(monthlyBill).toLocaleString("en-IN")}`
+        : "the entered electricity bill"
+    }.`,
+    `The estimated payback is ${
+      paybackYears !== null ? `${paybackYears.toFixed(1)} years` : "shown in the dashboard"
+    } before applying any subsidy benefit.`,
+    "After payback, savings mainly come from lower grid electricity purchases.",
+    "Actual results can vary with roof shading, final DISCOM tariff, net-metering terms, and maintenance.",
+  ].join("\n");
+}
 
 export async function POST(req: Request) {
+  let body: ExplanationRequest;
+
   try {
-    console.log("🔥 Gemini API route HIT");
+    body = (await req.json()) as ExplanationRequest;
+  } catch {
+    return Response.json(
+      {
+        text:
+          "GOOD: This appears to be a practical rooftop solar case based on the calculated payback.\n" +
+          "The result is an estimate before subsidy and depends on tariff, generation, and system cost assumptions.\n" +
+          "After payback, savings mainly come from lower grid electricity purchases.\n" +
+          "Actual results can vary with roof shading, final DISCOM tariff, net-metering terms, and maintenance.",
+      },
+      { status: 400 }
+    );
+  }
 
-    const body = await req.json();
+  const fallbackText = buildFallbackExplanation(body);
+  const apiKey = process.env.GEMINI_API_KEY;
 
-    const {
-      location,
-      monthlyBill,
-      systemSizeKW,
-      paybackYears,
-    } = body;
+  if (!apiKey) {
+    return Response.json({ text: fallbackText }, { status: 200 });
+  }
 
-    // ✅ THIS IS THE PROMPT (the brain of Gemini)
-const prompt = `
+  try {
+    const genAI = new GoogleGenerativeAI(apiKey);
+    const location = body.location ?? "the entered location";
+    const monthlyBill = body.monthlyBill ?? "the entered bill";
+    const systemSizeKW = body.systemSizeKW ?? "the recommended";
+    const paybackYears = body.paybackYears ?? "the estimated";
+
+    const prompt = `
 You are a senior solar energy advisor for Indian households.
 
-User data (already calculated, do NOT question it):
+User data already calculated by the application:
 - Location: ${location}
-- Monthly electricity bill: ₹${monthlyBill}
+- Monthly electricity bill: INR ${monthlyBill}
 - Recommended solar system size: ${systemSizeKW} kW
-- Estimated payback period: ${paybackYears} years
+- Estimated payback period before subsidy: ${paybackYears} years
 
 Your task:
 Explain the solar feasibility clearly and honestly.
 
 Rules:
 - First, state whether this is a GOOD, MODERATE, or POOR solar investment.
-- Then explain WHY the payback period is ${paybackYears} years.
-- Mention what happens AFTER the payback period (savings, reduced bills).
-- Include 1 realistic limitation or expectation (maintenance, weather, usage change).
-
-Style rules:
-- Use simple language for a non-technical user.
-- Use short sentences or bullet points.
-- Be practical and India-specific.
-- No emojis.
-- No marketing or hype.
+- Explain why the payback period is ${paybackYears} years.
+- Make it clear these The Payback Pulse figures are before subsidy.
+- Mention what happens after the payback period.
+- Include one realistic limitation or expectation.
 - Do not invent numbers or schemes.
 
-Formatting rules:
-- Do NOT use markdown.
-- Do NOT use ** or * characters.
-- Do NOT bold or italicize text.
-- Write labels as plain text only (GOOD, MODERATE, POOR).
-
-Limit: 5–6 concise lines maximum.
+Formatting:
+- No markdown.
+- No bold or italic markers.
+- No emojis.
+- 5 concise lines maximum.
 `;
 
-
-    console.log("🧠 Gemini prompt:\n", prompt);
-
     const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
-
     const result = await model.generateContent(prompt);
-    const text = result.response.text();
+    const text = result.response.text().trim();
 
-    return Response.json({ text });
+    return Response.json({ text: text || fallbackText });
   } catch (error) {
-    console.error("❌ Gemini error:", error);
-    return Response.json(
-      { text: "Unable to generate explanation at the moment." },
-      { status: 500 }
-    );
+    console.error("Gemini explanation error:", error);
+    return Response.json({ text: fallbackText }, { status: 200 });
   }
 }

@@ -24,6 +24,8 @@ import {
   animate,
   Variants
 } from "framer-motion";
+import { useRouter } from "next/navigation";
+import { SERVICE_BY_ID } from "@/lib/services";
 
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import {
@@ -37,6 +39,7 @@ import {
 } from "@react-three/drei";
 import { EffectComposer, Bloom, Vignette } from "@react-three/postprocessing";
 import * as THREE from "three";
+import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, LineChart, Line, ReferenceLine,
@@ -44,8 +47,8 @@ import {
 import {
   Sun, Upload, Zap, TrendingUp, DollarSign, Cpu, Wind,
   BarChart3, Settings2, ChevronRight, Check, Play, RotateCcw,
-  Eye, Layers, Activity, Star, Clock, Download,
-  FileText, Building2, Factory, Landmark, Home,
+  Eye, Layers, Activity, Clock, Download,
+  Building2, Factory, Landmark, Home,
 } from "lucide-react";
 import jsPDF from "jspdf";
 import html2canvas from "html2canvas";
@@ -201,6 +204,30 @@ interface CalibrationResult {
     estimatedRoofAreaSqFt: number;
   };
 }
+interface PhotonHunterStoredData {
+  source: "Photon Hunter";
+  status: "completed";
+  schemaVersion: 1;
+  mode: SolarDataMode;
+  updatedAt: number;
+  imageName?: string;
+  videoName?: string;
+  hardwareId: string;
+  projectData: StoredProjectData | null;
+  analysis: RooftopAnalysisResult;
+  calibrationPoints: PixelPoint[];
+  calibrationDistanceFeet: string;
+  calibrationResult: CalibrationResult | null;
+}
+type PaybackPulseStorage = AnyRecord & {
+  source?: string;
+  status?: string;
+  mode?: string;
+  inputSignature?: string;
+  hasCalculated?: boolean;
+  location?: string;
+  monthlyBill?: number | string;
+};
 interface ChartTipEntry { color?:string; name?:string; value?:number|string; }
 interface ChartTipProps { active?:boolean; payload?:ChartTipEntry[]; label?:string|number; }
 interface CornerAccent {
@@ -216,17 +243,25 @@ interface CameraPreset {
   position:[number,number,number];
   target:[number,number,number];
 }
+interface PanelLayoutConfig {
+  columns:number;
+  xStep:number;
+  zStep:number;
+  startX:number;
+  startZ:number;
+}
+type CameraControlsRef = OrbitControlsImpl;
 type SolarDataMode = "feasibility" | "independent";
 
 // --- Static Data ----------------------------------------------------------
 const HARDWARE: HardwareOption[] = [
-  { id:"h1", brand:"SunCore",    model:"Alpha 400",   wattage:400, efficiency:21.4, warranty:25, price:280, tier:"economy",  rating:4.1 },
-  { id:"h2", brand:"LuminX",     model:"Pro 450",     wattage:450, efficiency:23.1, warranty:30, price:420, tier:"standard", rating:4.6 },
-  { id:"h3", brand:"AuroraTech", model:"Quantum 500", wattage:500, efficiency:24.8, warranty:35, price:610, tier:"premium",  rating:4.9 },
+  { id:"h1", brand:"400W Module", model:"Economy assumption", wattage:400, efficiency:21.4, warranty:25, price:280, tier:"economy",  rating:4.1 },
+  { id:"h2", brand:"450W Module", model:"Standard assumption", wattage:450, efficiency:23.1, warranty:30, price:420, tier:"standard", rating:4.6 },
+  { id:"h3", brand:"500W Module", model:"Premium assumption", wattage:500, efficiency:24.8, warranty:35, price:610, tier:"premium",  rating:4.9 },
 ];
 
 const PHASES: ScanPhase[] = [
-  { id:"ex",  label:"Frame Extraction",           duration:1800, icon:<Layers size={11}/> },
+  { id:"ex",  label:"Image Decode",               duration:1800, icon:<Layers size={11}/> },
   { id:"geo", label:"Geometry Reconstruction",    duration:2200, icon:<Cpu    size={11}/> },
   { id:"sh",  label:"Shadow Mapping",             duration:1600, icon:<Sun    size={11}/> },
   { id:"sol", label:"Solar Potential Simulation", duration:2400, icon:<Zap    size={11}/> },
@@ -242,7 +277,8 @@ const CORNER_ACCENTS: CornerAccent[] = [
 // ---------- DEMO / INDEPENDENT CONFIG ----------
 const DEMO_MODE = true;
 const SHOW_PRICING = false;
-const SERVICE1_TARIFF_PER_KWH = 8;
+const PAYBACK_PULSE_FALLBACK_TARIFF_PER_KWH = 8;
+const PHOTON_HUNTER_STORAGE_KEY = "photonHunterData";
 
 const DEMO_PROJECT: StoredProjectData = {
   city: "Demo City",
@@ -285,6 +321,7 @@ const RESIDENTIAL_MAX_PANELS = 18;
 const RESIDENTIAL_FALLBACK_MAX_PANELS = 14;
 const MODULE_FOOTPRINT_SQFT = ROOFTOP_MODULE_FOOTPRINT_SQFT;
 const RESIDENTIAL_USABLE_ROOF_FACTOR = ROOFTOP_USABLE_ROOF_FACTOR;
+const MAX_RENDERED_3D_PANELS = 160;
 const WIRING_LOSS_FACTOR = 0.989;
 const INVERTER_LOSS_FACTOR = 0.975;
 const PANEL_DEGRADATION_RATE = 0.007;
@@ -361,6 +398,141 @@ const parseNumeric = (value: unknown): number | null => {
   return Number.isFinite(parsed) ? parsed : null;
 };
 
+const buildPaybackPulseInputSignature = (location: string, monthlyBill: number | "") =>
+  `${location.trim().toLowerCase()}|${typeof monthlyBill === "number" ? monthlyBill : ""}`;
+
+const isCompletedPaybackPulseStorage = (value: AnyRecord | null): value is PaybackPulseStorage => {
+  const location = asString(value?.location);
+  const monthlyBill = parseNumeric(value?.monthlyBill);
+  return (
+    value?.source === "The Payback Pulse" &&
+    value.status === "completed" &&
+    value.mode === "user" &&
+    value.hasCalculated === true &&
+    location !== null &&
+    monthlyBill !== null &&
+    monthlyBill > 0 &&
+    asRecord(value.results) !== null &&
+    asRecord(value.feasibilityData) !== null &&
+    value.inputSignature === buildPaybackPulseInputSignature(location, monthlyBill)
+  );
+};
+
+const isPixelPoint = (value: unknown): value is PixelPoint => {
+  const point = asRecord(value);
+  return (
+    typeof point?.x === "number" &&
+    Number.isFinite(point.x) &&
+    typeof point.y === "number" &&
+    Number.isFinite(point.y)
+  );
+};
+
+const isValidRooftopAnalysisResult = (value: unknown): value is RooftopAnalysisResult => {
+  const result = asRecord(value);
+  const analysis = asRecord(result?.analysis);
+  const frame = asRecord(analysis?.selectedFrame);
+  const candidate = asRecord(analysis?.roofCandidate);
+  const boundaryPoints = candidate?.boundaryPoints;
+
+  return (
+    result?.success === true &&
+    analysis !== null &&
+    frame !== null &&
+    candidate !== null &&
+    typeof frame.dataUrl === "string" &&
+    frame.dataUrl.startsWith("data:image/") &&
+    typeof analysis.imageWidth === "number" &&
+    analysis.imageWidth > 0 &&
+    typeof analysis.imageHeight === "number" &&
+    analysis.imageHeight > 0 &&
+    typeof candidate.pixelArea === "number" &&
+    candidate.pixelArea > 0 &&
+    Array.isArray(boundaryPoints) &&
+    boundaryPoints.length >= 3 &&
+    boundaryPoints.every(isPixelPoint)
+  );
+};
+
+const isValidCalibrationResult = (value: unknown): value is CalibrationResult => {
+  const result = asRecord(value);
+  const calibration = asRecord(result?.calibration);
+  const roofGeometry = asRecord(result?.roofGeometry);
+
+  return (
+    calibration !== null &&
+    roofGeometry !== null &&
+    isPixelPoint(calibration.pixelPointA) &&
+    isPixelPoint(calibration.pixelPointB) &&
+    typeof calibration.pixelDistance === "number" &&
+    calibration.pixelDistance > 0 &&
+    typeof calibration.realDistanceFeet === "number" &&
+    calibration.realDistanceFeet > 0 &&
+    typeof calibration.pixelsPerFoot === "number" &&
+    calibration.pixelsPerFoot > 0 &&
+    typeof roofGeometry.pixelArea === "number" &&
+    roofGeometry.pixelArea > 0 &&
+    typeof roofGeometry.estimatedRoofAreaSqFt === "number" &&
+    roofGeometry.estimatedRoofAreaSqFt > 0
+  );
+};
+
+const getStoredPhotonHunterData = (): PhotonHunterStoredData | null => {
+  if (typeof window === "undefined") return null;
+  let stored: AnyRecord | null = null;
+  try {
+    stored = parseJson(window.localStorage.getItem(PHOTON_HUNTER_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+  if (
+    stored?.source !== "Photon Hunter" ||
+    stored.status !== "completed" ||
+    stored.schemaVersion !== 1 ||
+    (stored.mode !== "feasibility" && stored.mode !== "independent") ||
+    typeof stored.hardwareId !== "string" ||
+    !HARDWARE.some((option)=>option.id === stored.hardwareId) ||
+    !isValidRooftopAnalysisResult(stored.analysis)
+  ) {
+    return null;
+  }
+
+  const calibrationPoints = Array.isArray(stored.calibrationPoints)
+    ? stored.calibrationPoints.filter(isPixelPoint).slice(0, 2)
+    : [];
+  const calibrationResult =
+    stored.calibrationResult === null || stored.calibrationResult === undefined
+      ? null
+      : isValidCalibrationResult(stored.calibrationResult)
+        ? stored.calibrationResult
+        : null;
+
+  return {
+    source: "Photon Hunter",
+    status: "completed",
+    schemaVersion: 1,
+    mode: stored.mode,
+    updatedAt: typeof stored.updatedAt === "number" ? stored.updatedAt : Date.now(),
+    imageName: asString(stored.imageName) ?? asString(stored.videoName) ?? undefined,
+    videoName: asString(stored.videoName) ?? undefined,
+    hardwareId: stored.hardwareId,
+    projectData: asRecord(stored.projectData) as StoredProjectData | null,
+    analysis: stored.analysis,
+    calibrationPoints,
+    calibrationDistanceFeet: asString(stored.calibrationDistanceFeet) ?? "",
+    calibrationResult,
+  };
+};
+
+const clearStoredPhotonHunterData = () => {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(PHOTON_HUNTER_STORAGE_KEY);
+  } catch {
+    // Photon Hunter should remain usable even if browser storage is unavailable.
+  }
+};
+
 const parseMonthlyData = (value: unknown): MonthlyEnergyPoint[] => {
   if (!Array.isArray(value)) return [];
   return value
@@ -391,7 +563,8 @@ const loadStoredProjectData = (): StoredProjectData | null => {
 
   const fsResult = parseJson(window.sessionStorage.getItem("fsResult"));
   const fsInput = parseJson(window.sessionStorage.getItem("fsInput"));
-  const service1Data = parseJson(window.localStorage.getItem("service1Data"));
+  const rawService1Data = parseJson(window.localStorage.getItem("service1Data"));
+  const service1Data = isCompletedPaybackPulseStorage(rawService1Data) ? rawService1Data : null;
   if (!fsResult && !fsInput && !service1Data) return null;
 
   const locationResult = asRecord(getIn(fsResult, ["location"]));
@@ -400,34 +573,45 @@ const loadStoredProjectData = (): StoredProjectData | null => {
   const service1Feasibility = asRecord(getIn(service1Data, ["feasibilityData"]));
   const service1Location = asRecord(getIn(service1Feasibility, ["location"]));
   const service1MonthlyBill = parseNumeric(getIn(service1Data, ["monthlyBill"]));
+  const service1TariffRate =
+    parseNumeric(getIn(service1Results, ["tariffPerKWh"])) ??
+    parseNumeric(getIn(service1Feasibility, ["tariffModel", "effectiveRatePerKWh"]));
+  const service1MonthlyUsage =
+    parseNumeric(getIn(service1Results, ["monthlyUsageKWh"])) ??
+    (service1MonthlyBill !== null && service1TariffRate !== null && service1TariffRate > 0
+      ? service1MonthlyBill / service1TariffRate
+      : null);
+  const service1AnnualConsumption =
+    parseNumeric(getIn(service1Results, ["annualConsumptionKWh"])) ??
+    (service1MonthlyUsage !== null ? service1MonthlyUsage * 12 : null);
   const service1SolarProductionPerKWDay =
     parseNumeric(getIn(service1Feasibility, ["solarProductionPerKWDay"])) ??
     parseNumeric(getIn(service1Results, ["solarProductionPerKWDay"]));
 
   const city =
+    asString(getIn(service1Location, ["city"])) ??
     asString(getIn(locationResult, ["city"])) ??
     asString(getIn(locationInput, ["city"])) ??
-    asString(getIn(service1Location, ["city"])) ??
     asString(getIn(fsResult, ["city"])) ??
     asString(getIn(fsInput, ["city"])) ??
     asString(getIn(service1Data, ["location"])) ??
     null;
 
   const state =
+    asString(getIn(service1Location, ["state"])) ??
     asString(getIn(locationResult, ["state"])) ??
     asString(getIn(locationInput, ["state"])) ??
-    asString(getIn(service1Location, ["state"])) ??
     asString(getIn(fsResult, ["state"])) ??
     asString(getIn(fsInput, ["state"])) ??
     null;
 
   const latitude =
+    parseNumeric(getIn(service1Location, ["latitude"])) ??
+    parseNumeric(getIn(service1Location, ["lat"])) ??
     parseNumeric(getIn(locationResult, ["latitude"])) ??
     parseNumeric(getIn(locationResult, ["lat"])) ??
     parseNumeric(getIn(locationInput, ["latitude"])) ??
     parseNumeric(getIn(locationInput, ["lat"])) ??
-    parseNumeric(getIn(service1Location, ["latitude"])) ??
-    parseNumeric(getIn(service1Location, ["lat"])) ??
     parseNumeric(getIn(fsResult, ["latitude"])) ??
     parseNumeric(getIn(fsResult, ["lat"])) ??
     parseNumeric(getIn(fsInput, ["latitude"])) ??
@@ -435,15 +619,15 @@ const loadStoredProjectData = (): StoredProjectData | null => {
     null;
 
   const longitude =
+    parseNumeric(getIn(service1Location, ["longitude"])) ??
+    parseNumeric(getIn(service1Location, ["lng"])) ??
+    parseNumeric(getIn(service1Location, ["lon"])) ??
     parseNumeric(getIn(locationResult, ["longitude"])) ??
     parseNumeric(getIn(locationResult, ["lng"])) ??
     parseNumeric(getIn(locationResult, ["lon"])) ??
     parseNumeric(getIn(locationInput, ["longitude"])) ??
     parseNumeric(getIn(locationInput, ["lng"])) ??
     parseNumeric(getIn(locationInput, ["lon"])) ??
-    parseNumeric(getIn(service1Location, ["longitude"])) ??
-    parseNumeric(getIn(service1Location, ["lng"])) ??
-    parseNumeric(getIn(service1Location, ["lon"])) ??
     parseNumeric(getIn(fsResult, ["longitude"])) ??
     parseNumeric(getIn(fsResult, ["lng"])) ??
     parseNumeric(getIn(fsResult, ["lon"])) ??
@@ -457,28 +641,30 @@ const loadStoredProjectData = (): StoredProjectData | null => {
   const monthlyAnnualConsumption = sumField(monthlyData, "consumption");
 
   const recommendedKW =
+    parseNumeric(getIn(service1Results, ["systemSizeKW"])) ??
     parseNumeric(getIn(fsResult, ["recommendedKW"])) ??
     parseNumeric(getIn(fsResult, ["recommendedKw"])) ??
     parseNumeric(getIn(fsResult, ["actualKW"])) ??
-    parseNumeric(getIn(fsInput, ["recommendedKW"])) ??
-    parseNumeric(getIn(service1Results, ["systemSizeKW"]));
+    parseNumeric(getIn(fsInput, ["recommendedKW"]));
 
   const service1AnnualProduction =
     recommendedKW !== null && service1SolarProductionPerKWDay !== null
       ? recommendedKW * service1SolarProductionPerKWDay * 365
       : null;
-  const annualProduction = monthlyAnnualProduction ?? service1AnnualProduction;
+  const annualProduction = service1AnnualProduction ?? monthlyAnnualProduction;
   const annualConsumption =
+    service1AnnualConsumption ??
     monthlyAnnualConsumption ??
-    (service1MonthlyBill !== null ? (service1MonthlyBill / SERVICE1_TARIFF_PER_KWH) * 12 : null);
+    (service1MonthlyBill !== null ? (service1MonthlyBill / PAYBACK_PULSE_FALLBACK_TARIFF_PER_KWH) * 12 : null);
 
   const annualSavings =
+    parseNumeric(getIn(service1Results, ["annualSavings"])) ??
     parseNumeric(getIn(fsResult, ["annualSavings"])) ??
-    parseNumeric(getIn(fsInput, ["annualSavings"])) ??
-    parseNumeric(getIn(service1Results, ["annualSavings"]));
+    parseNumeric(getIn(fsInput, ["annualSavings"]));
 
   const impliedTariffBase = annualConsumption ?? annualProduction;
   const tariffRate =
+    service1TariffRate ??
     parseNumeric(getIn(fsResult, ["tariffRate"])) ??
     parseNumeric(getIn(fsInput, ["tariffRate"])) ??
     (annualSavings !== null && impliedTariffBase !== null && impliedTariffBase > 0
@@ -486,9 +672,9 @@ const loadStoredProjectData = (): StoredProjectData | null => {
       : null);
 
   const monthlyUsage =
+    service1MonthlyUsage ??
     parseNumeric(getIn(fsResult, ["monthlyUsage"])) ??
     parseNumeric(getIn(fsInput, ["monthlyUsage"])) ??
-    (service1MonthlyBill !== null ? service1MonthlyBill / SERVICE1_TARIFF_PER_KWH : null) ??
     (annualConsumption !== null ? annualConsumption / 12 : null);
 
   const data: StoredProjectData = {
@@ -513,9 +699,9 @@ const loadStoredProjectData = (): StoredProjectData | null => {
       parseNumeric(getIn(fsResult, ["paybackYears"])) ??
       parseNumeric(getIn(fsInput, ["paybackYears"])),
     netCost:
+      parseNumeric(getIn(service1Results, ["installationCost"])) ??
       parseNumeric(getIn(fsResult, ["netCost"])) ??
-      parseNumeric(getIn(fsInput, ["netCost"])) ??
-      parseNumeric(getIn(service1Results, ["installationCost"])),
+      parseNumeric(getIn(fsInput, ["netCost"])),
     lifetimeSavings:
       parseNumeric(getIn(fsResult, ["lifetimeSavings"])) ??
       parseNumeric(getIn(fsInput, ["lifetimeSavings"])),
@@ -682,6 +868,17 @@ const panelWorldPosition = (index:number): THREE.Vector3 => {
   );
 };
 
+const panelWorldPositionFromLayout = (index:number, layout:PanelLayoutConfig | null): THREE.Vector3 => {
+  if (!layout) return panelWorldPosition(index);
+  const col = index % layout.columns;
+  const row = Math.floor(index / layout.columns);
+  return new THREE.Vector3(
+    layout.startX + col * layout.xStep,
+    PANEL_SURFACE_Y,
+    layout.startZ + row * layout.zStep
+  );
+};
+
 const panelNormalVector = (tiltDeg:number, azimuthDeg:number): THREE.Vector3 => {
   const rad = Math.PI / 180;
   const tilt = tiltDeg * rad;
@@ -798,8 +995,8 @@ function sunVector(elevation:number, azimuth:number): THREE.Vector3 {
 const irradiance = (panelNormal:THREE.Vector3, sunDir:THREE.Vector3): number =>
   Math.max(0, panelNormal.dot(sunDir));
 
-const genPanels = (moduleEfficiency:number,moduleWattage:number,panelCount:number): SolarPanel[] => {
-  const cols = PANEL_COLUMNS;
+const genPanels = (moduleEfficiency:number,moduleWattage:number,panelCount:number,layout:PanelLayoutConfig | null = null): SolarPanel[] => {
+  const cols = layout?.columns ?? PANEL_COLUMNS;
   const efficiencyFloor = Math.max(EFFICIENCY_SCALE.min, moduleEfficiency - 0.2);
   const efficiencyCeiling = Math.min(EFFICIENCY_SCALE.max, moduleEfficiency + 0.2);
 
@@ -840,7 +1037,8 @@ const genPanels = (moduleEfficiency:number,moduleWattage:number,panelCount:numbe
 const applySolarExposure = (
   panels:SolarPanel[],
   sunDir:THREE.Vector3,
-  panelNormal:THREE.Vector3
+  panelNormal:THREE.Vector3,
+  layout:PanelLayoutConfig | null = null
 ): SolarPanel[] => {
   const baseIrradiance = irradiance(panelNormal, sunDir);
   if (baseIrradiance <= 0 || sunDir.y <= 0) {
@@ -859,7 +1057,7 @@ const applySolarExposure = (
   const hitPoint = new THREE.Vector3();
 
   return panels.map((panel) => {
-    const panelPoint = panelWorldPosition(panel.id).add(new THREE.Vector3(0, 0.03, 0));
+    const panelPoint = panelWorldPositionFromLayout(panel.id, layout).add(new THREE.Vector3(0, 0.03, 0));
     const ray = new THREE.Ray(panelPoint, sunDir);
     const shade = ROOF_OBSTACLE_BOXES.some((box)=>ray.intersectBox(box, hitPoint) !== null)
       ? SHADOW_ATTENUATION
@@ -1117,7 +1315,7 @@ const PhaseList = React.memo(({cur,prog}:{cur:number;prog:number})=>(
 PhaseList.displayName="PhaseList";
 
 // --- STATUS BANNER --------------------------------------------------------
-const StatusBanner = React.memo(({done,running,etaSeconds}:{done:boolean;running:boolean;etaSeconds:number})=>{
+const StatusBanner = React.memo(({done,running,etaSeconds,error}:{done:boolean;running:boolean;etaSeconds:number;error?:string})=>{
   return (
     <motion.div variants={fadeUp}
       style={{...cs,padding:"16px 22px",display:"flex",alignItems:"center",gap:"14px",flexWrap:"wrap",
@@ -1147,20 +1345,78 @@ const StatusBanner = React.memo(({done,running,etaSeconds}:{done:boolean;running
 
       <div style={{flex:1,minWidth:"180px"}}>
         <p style={{fontSize:"14px",fontWeight:700,color:T.text}}>
-          {done?"Analysis Complete":running?"Analysis Running...":"System Ready"}
+          {error?"Analysis Failed":done?"Analysis Complete":running?"Analysis Running...":"System Ready"}
         </p>
         <p style={{fontSize:"11px",color:T.textMid,marginTop:"2px"}}>
-          {done
-            ? "All core metrics computed. Roof suitability confirmed."
+          {error
+            ? "The rooftop could not be analyzed. Try another clear rooftop photo."
+            : done
+            ? "Photo analysis completed. Review detected roof geometry and calibrate roof area."
             : running
               ? `Processing geometry and irradiance... ETA ${etaSeconds}s`
-              : "Upload rooftop footage to initialize spatial mapping."}
+              : "Upload a rooftop photo to initialize spatial mapping."}
         </p>
       </div>
     </motion.div>
   );
 });
 StatusBanner.displayName="StatusBanner";
+
+// --- JOURNEY STRIP --------------------------------------------------------
+const JourneyStrip = React.memo(({
+  hasImage,
+  running,
+  analysisDone,
+  calibrated,
+  error,
+}:{
+  hasImage:boolean;
+  running:boolean;
+  analysisDone:boolean;
+  calibrated:boolean;
+  error:boolean;
+})=>{
+  const steps = [
+    {label:"Upload Photo", icon:<Upload size={13}/>, complete:hasImage || running || analysisDone, active:!hasImage && !running && !analysisDone && !error},
+    {label:"Detect Roof", icon:<Layers size={13}/>, complete:analysisDone, active:running},
+    {label:"Calibrate Scale", icon:<Settings2 size={13}/>, complete:calibrated, active:analysisDone && !calibrated && !error},
+    {label:"Generate Layout", icon:<BarChart3 size={13}/>, complete:calibrated, active:calibrated},
+  ];
+
+  return (
+    <motion.div variants={fadeUp}
+      style={{...cs,padding:"14px 16px",display:"grid",gridTemplateColumns:"repeat(4,minmax(0,1fr))",gap:"10px",
+        boxShadow:"0 4px 24px rgba(0,0,0,0.3)"}}
+    >
+      {steps.map((step,index)=>{
+        const tone = step.complete ? T.green : step.active ? T.teal : T.textDim;
+        return (
+          <div key={step.label}
+            style={{position:"relative",display:"flex",alignItems:"center",gap:"9px",minWidth:0,
+              padding:"10px 11px",borderRadius:"10px",
+              background:step.active ? "rgba(0,212,170,0.07)" : step.complete ? "rgba(34,197,94,0.05)" : "rgba(255,255,255,0.025)",
+              border:`1px solid ${step.active ? T.tealBorder : step.complete ? "rgba(34,197,94,0.22)" : T.border}`,
+            }}
+          >
+            {index < steps.length - 1 && (
+              <div style={{position:"absolute",right:"-11px",top:"50%",width:"11px",height:"1px",background:T.borderHi}}/>
+            )}
+            <div style={{width:26,height:26,borderRadius:"8px",display:"flex",alignItems:"center",justifyContent:"center",
+              flexShrink:0,color:tone,background:step.complete ? "rgba(34,197,94,0.12)" : step.active ? T.tealDim : "rgba(255,255,255,0.035)",
+              border:`1px solid ${step.complete ? "rgba(34,197,94,0.35)" : step.active ? T.tealBorder : T.border}`}}
+            >
+              {step.complete ? <Check size={13}/> : step.icon}
+            </div>
+            <span style={{fontSize:"11px",fontWeight:800,color:tone,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>
+              {step.label}
+            </span>
+          </div>
+        );
+      })}
+    </motion.div>
+  );
+});
+JourneyStrip.displayName="JourneyStrip";
 
 // --- CHART TOOLTIP --------------------------------------------------------
 const ChartTip = React.memo(({active,payload,label}:ChartTipProps)=>{
@@ -1264,17 +1520,8 @@ const HWCard = React.memo(({opt,sel,onSel}:{opt:HardwareOption;sel:boolean;onSel
             <p style={{fontSize:"11px",color:T.textMid}}>{opt.model}</p>
           </div>
           <div style={{textAlign:"right"}}>
-            {SHOW_PRICING ? (
-              <>
-                <p style={{fontSize:"18px",fontWeight:800,color:T.text}}>₹{Math.round(opt.price * 100).toLocaleString("en-IN")}</p>
-                <p style={{fontSize:"9px",color:T.textDim}}>per panel</p>
-              </>
-            ) : (
-              <>
-                <p style={{fontSize:"12px",fontWeight:700,color:T.text}}>Specs Only</p>
-                <p style={{fontSize:"9px",color:T.textDim}}>Pricing hidden</p>
-              </>
-            )}
+            <p style={{fontSize:"12px",fontWeight:700,color:T.text}}>Assumption</p>
+            <p style={{fontSize:"9px",color:T.textDim}}>Not a product</p>
           </div>
         </div>
         <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:"6px",marginBottom:"10px"}}>
@@ -1287,14 +1534,9 @@ const HWCard = React.memo(({opt,sel,onSel}:{opt:HardwareOption;sel:boolean;onSel
           ))}
         </div>
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-          <div style={{display:"flex",gap:"2px"}}>
-            {Array.from({length:5},(_,i)=>(
-              <motion.div key={i} whileHover={{scale:1.3,rotate:12}} transition={SPRING}>
-                <Star size={9} style={{fill:i<Math.floor(opt.rating)?T.amber:"none",color:i<Math.floor(opt.rating)?T.amber:T.textDim}}/>
-              </motion.div>
-            ))}
-            <span style={{fontSize:"9px",color:T.textMid,marginLeft:"3px"}}>{opt.rating}</span>
-          </div>
+          <span style={{fontSize:"9px",fontWeight:700,color:T.textDim,textTransform:"uppercase",letterSpacing:"0.08em"}}>
+            Estimate input
+          </span>
           <AnimatePresence>
             {sel&&(
               <motion.div initial={{opacity:0,scale:0.7,x:10}} animate={{opacity:1,scale:1,x:0}} exit={{opacity:0,scale:0.7}}
@@ -1826,7 +2068,7 @@ function CameraRig({
   controlsRef,
   preset,
 }:{
-  controlsRef: React.RefObject<any>;
+  controlsRef: React.RefObject<CameraControlsRef | null>;
   preset: CameraPreset | null;
 }) {
   const { camera } = useThree();
@@ -2008,7 +2250,7 @@ const Scene3D=React.memo(({panels,elevation,azimuth,starsCount,panelTilt,panelAz
   const [cameraPreset, setCameraPreset] = useState<CameraPreset | null>(null);
   const [activePreset, setActivePreset] = useState<string | null>(null);
 
-  const controlsRef = useRef<any>(null);
+  const controlsRef = useRef<CameraControlsRef | null>(null);
   const presetTimeoutRef = useRef<number | null>(null);
 
   const runtimeData = useMemo(
@@ -2187,9 +2429,9 @@ const CTABeam = React.memo(()=>(
 ));
 CTABeam.displayName="CTABeam";
 
-async function analyzeRooftopVideo(videoFile: File) {
+async function analyzeRooftopImage(imageFile: File) {
   const formData = new FormData();
-  formData.append("video", videoFile);
+  formData.append("image", imageFile);
 
   const res = await fetch("/api/rooftop-analyze", {
     method: "POST",
@@ -2199,7 +2441,7 @@ async function analyzeRooftopVideo(videoFile: File) {
   const data = await res.json();
 
   if (!res.ok) {
-    throw new Error(data.error || "Rooftop video analysis failed.");
+    throw new Error(data.error || "Rooftop image analysis failed.");
   }
 
   return data as RooftopAnalysisResult;
@@ -2257,7 +2499,7 @@ const CalibrationPanel = React.memo(function CalibrationPanel({
       <motion.div variants={fadeUp} style={{...cs,padding:"18px"}}>
         <p style={{fontSize:"13px",fontWeight:700,color:T.text}}>Calibration</p>
         <p style={{fontSize:"11px",color:T.textMid,marginTop:"6px",lineHeight:1.6}}>
-          Calibration is unavailable because the OpenCV analysis did not return a valid roof frame and polygon.
+          Calibration is unavailable because the OpenCV analysis did not return a valid roof image and polygon.
         </p>
       </motion.div>
     );
@@ -2273,11 +2515,11 @@ const CalibrationPanel = React.memo(function CalibrationPanel({
         <div>
           <p style={{fontSize:"13px",fontWeight:700,color:T.text}}>Roof Area Calibration</p>
           <p style={{fontSize:"10px",color:T.textDim,marginTop:"3px"}}>
-            Click two points on a known roof distance, then enter that real distance in feet.
+            Select two points whose real-world distance you already know, ideally on the same roof surface. For example, select both ends of a roof edge that you know is 30 ft long, then enter 30 below.
           </p>
         </div>
         <div style={{fontFamily:"monospace",fontSize:"10px",color:T.teal}}>
-          confidence {(data.confidence * 100).toFixed(0)}% · frame {data.selectedFrameIndex}
+          confidence {(data.confidence * 100).toFixed(0)}% · image {data.selectedFrameIndex}
         </div>
       </div>
 
@@ -2286,12 +2528,12 @@ const CalibrationPanel = React.memo(function CalibrationPanel({
           onClick={onImageClick}
           role="button"
           tabIndex={0}
-          aria-label="Select calibration points on analyzed rooftop frame"
+          aria-label="Select calibration points on analyzed rooftop photo"
           style={{position:"relative",width:"100%",cursor:"crosshair",borderRadius:"12px",overflow:"hidden",border:`1px solid ${T.tealBorder}`,background:"rgba(0,0,0,0.35)"}}
         >
           <img
             src={frame.dataUrl}
-            alt="Selected rooftop analysis frame"
+            alt="Selected rooftop analysis photo"
             style={{display:"block",width:"100%",height:"auto"}}
           />
           <svg
@@ -2392,8 +2634,9 @@ const CalibrationPanel = React.memo(function CalibrationPanel({
 // MAIN PAGE
 // ===========================================================================
 export default function RooftopPage() {
+  const router = useRouter();
   const initialDate = useMemo(()=>new Date(),[]);
-  const [video,     setVideo]     = useState<File|null>(null);
+  const [image,     setImage]     = useState<File|null>(null);
   const [scanning,  setScanning]  = useState(false);
   const [progress,  setProgress]  = useState(0);
   const [done,      setDone]      = useState(false);
@@ -2416,6 +2659,8 @@ export default function RooftopPage() {
   const [calibrationDistanceFeet,setCalibrationDistanceFeet] = useState("");
   const [calibrationResult,setCalibrationResult] = useState<CalibrationResult|null>(null);
   const [calibrationError,setCalibrationError] = useState("");
+  const [analysisError,setAnalysisError] = useState("");
+  const [storedAnalysisName,setStoredAnalysisName] = useState("");
 
   const fileRef = useRef<HTMLInputElement>(null);
   const ivRef   = useRef<ReturnType<typeof setInterval>|null>(null);
@@ -2437,9 +2682,57 @@ export default function RooftopPage() {
   },[]);
 
   useEffect(()=>{
+    const stored = getStoredPhotonHunterData();
+    if (!stored) return;
+
+    setHw(stored.hardwareId);
+    setSolarDataMode(stored.mode);
+    setProjectData(stored.projectData ?? (DEMO_MODE ? DEMO_PROJECT : null));
+    setRooftopAnalysis(stored.analysis);
+    setCalibrationPoints(stored.calibrationPoints);
+    setCalibrationDistanceFeet(stored.calibrationDistanceFeet);
+    setCalibrationResult(stored.calibrationResult);
+    setStoredAnalysisName(stored.imageName ?? stored.videoName ?? "Restored rooftop analysis");
+    setAnalysisError("");
+    setCalibrationError("");
+    setScanning(false);
+    setProgress(100);
+    setDone(true);
+    setPhase(-1);
+    setPhasePct(100);
+    setBbox(true);
+  },[]);
+
+  useEffect(()=>{
     if (typeof window === "undefined") return;
     window.sessionStorage.setItem("rooftop_hw", hw);
   },[hw]);
+
+  useEffect(()=>{
+    if (typeof window === "undefined" || !done || !isValidRooftopAnalysisResult(rooftopAnalysis)) return;
+
+    const payload: PhotonHunterStoredData = {
+      source: "Photon Hunter",
+      status: "completed",
+      schemaVersion: 1,
+      mode: solarDataMode,
+      updatedAt: Date.now(),
+      imageName: image?.name ?? storedAnalysisName,
+      videoName: image?.name ?? storedAnalysisName,
+      hardwareId: hw,
+      projectData,
+      analysis: rooftopAnalysis,
+      calibrationPoints,
+      calibrationDistanceFeet,
+      calibrationResult,
+    };
+
+    try {
+      window.localStorage.setItem(PHOTON_HUNTER_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // The current analysis remains visible even if the browser cannot persist it.
+    }
+  },[calibrationDistanceFeet,calibrationPoints,calibrationResult,done,hw,image,projectData,rooftopAnalysis,solarDataMode,storedAnalysisName]);
 
   useEffect(()=>{
     const id = window.setInterval(()=>{
@@ -2505,6 +2798,30 @@ export default function RooftopPage() {
     },
     [calibratedSizing,curHW.wattage,desiredKw,projectData,residentialSite]
   );
+  const panelLayoutConfig = useMemo<PanelLayoutConfig | null>(()=>{
+    if (!calibratedSizing || calibratedSizing.panelCount <= 0) return null;
+
+    const box = rooftopAnalysis?.analysis?.roofCandidate?.boundingBox;
+    const aspect = box && box.width > 0 && box.height > 0
+      ? clamp(box.width / box.height, 0.55, 2.4)
+      : 1.45;
+    const columns = Math.max(
+      1,
+      Math.min(
+        calibratedSizing.panelCount,
+        Math.round(Math.sqrt(calibratedSizing.panelCount * aspect))
+      )
+    );
+    const rows = Math.ceil(calibratedSizing.panelCount / columns);
+
+    return {
+      columns,
+      xStep: PANEL_X_STEP,
+      zStep: PANEL_Z_STEP,
+      startX: -((columns - 1) * PANEL_X_STEP) / 2,
+      startZ: -((rows - 1) * PANEL_Z_STEP) / 2,
+    };
+  },[calibratedSizing,rooftopAnalysis]);
   const siteLatitude = useMemo(
     ()=>projectData?.latitude ?? DEFAULT_SITE_LATITUDE,
     [projectData]
@@ -2586,13 +2903,69 @@ export default function RooftopPage() {
     ()=>annualCo2LifetimeTons.toFixed(2),
     [annualCo2LifetimeTons]
   );
+  const estimateBasis = useMemo(()=>{
+    if (calibratedSizing) return "Calibrated rooftop-based estimates";
+    if (done) return "Photo analysis complete; estimates await roof-area calibration";
+    if (hasService1SolarData) return "Context-based pre-scan estimates";
+    return "Demo fallback estimates before scan";
+  },[calibratedSizing,done,hasService1SolarData]);
+  const reportReadiness = useMemo(()=>{
+    if (calibratedSizing) return "Calibrated rooftop layout ready";
+    if (done) return "Scan complete; calibration recommended before final sizing";
+    return "Pre-scan estimate";
+  },[calibratedSizing,done]);
+  const layoutRows = useMemo(
+    ()=>calibratedSizing && panelLayoutConfig
+      ? Math.ceil(calibratedSizing.panelCount / panelLayoutConfig.columns)
+      : null,
+    [calibratedSizing,panelLayoutConfig]
+  );
+  const reportLayoutBasis = useMemo(()=>{
+    if (calibratedSizing && panelLayoutConfig && layoutRows !== null) {
+      return `${panelLayoutConfig.columns} columns x ${layoutRows} rows`;
+    }
+    if (calibratedSizing) return `${calibratedSizing.panelCount} modules by calibrated usable area`;
+    return "Preview layout until roof scale is calibrated";
+  },[calibratedSizing,layoutRows,panelLayoutConfig]);
+  const reportProductionBasis = useMemo(()=>{
+    if (!calibratedSizing) return selectedSolarProductionPerKWDay
+      ? `${selectedSolarProductionPerKWDay.toFixed(2)} kWh/kW/day from Payback Pulse`
+      : "Fallback India average";
+    return calibratedSizing.solarProductionSource === "service1"
+      ? `${calibratedSizing.solarProductionPerKWDay.toFixed(2)} kWh/kW/day from Payback Pulse`
+      : "Fallback India average";
+  },[calibratedSizing,selectedSolarProductionPerKWDay]);
+  const analyzedFrame = rooftopAnalysis?.analysis?.selectedFrame ?? null;
+  const analyzedCandidate = rooftopAnalysis?.analysis?.roofCandidate ?? null;
+  const analyzedPolygonPoints = useMemo(
+    ()=>analyzedCandidate?.boundaryPoints?.map((point)=>`${point.x},${point.y}`).join(" ") ?? "",
+    [analyzedCandidate]
+  );
+  const visualPanelCount = useMemo(
+    ()=>Math.min(metrics.n, MAX_RENDERED_3D_PANELS),
+    [metrics.n]
+  );
+  const visualPanelLayoutConfig = useMemo<PanelLayoutConfig | null>(()=>{
+    if (!panelLayoutConfig || visualPanelCount <= 0) return panelLayoutConfig;
+    if (visualPanelCount === metrics.n) return panelLayoutConfig;
+
+    const columns = Math.max(1, Math.min(visualPanelCount, panelLayoutConfig.columns));
+    const rows = Math.ceil(visualPanelCount / columns);
+    return {
+      ...panelLayoutConfig,
+      columns,
+      startX: -((columns - 1) * panelLayoutConfig.xStep) / 2,
+      startZ: -((rows - 1) * panelLayoutConfig.zStep) / 2,
+    };
+  },[metrics.n,panelLayoutConfig,visualPanelCount]);
+  const is3DPanelCapped = visualPanelCount < metrics.n;
   const basePanels = useMemo(
-    ()=>genPanels(curHW.efficiency,curHW.wattage,metrics.n),
-    [curHW.efficiency,curHW.wattage,metrics.n]
+    ()=>genPanels(curHW.efficiency,curHW.wattage,visualPanelCount,visualPanelLayoutConfig),
+    [curHW.efficiency,curHW.wattage,visualPanelCount,visualPanelLayoutConfig]
   );
   const panels = useMemo(
-    ()=>applySolarExposure(basePanels, sunDirection, panelNormal),
-    [basePanels,panelNormal,sunDirection]
+    ()=>applySolarExposure(basePanels, sunDirection, panelNormal,visualPanelLayoutConfig),
+    [basePanels,panelNormal,sunDirection,visualPanelLayoutConfig]
   );
   const energy    = useMemo(
     ()=>buildEnergySeries(projectData,metrics.kwh,annualConsumption),
@@ -2832,7 +3205,7 @@ export default function RooftopPage() {
     }
 
     if (calibrationPoints.length !== 2) {
-      setCalibrationError("Select exactly two calibration points on the analyzed frame.");
+      setCalibrationError("Select exactly two calibration points on the analyzed photo.");
       return;
     }
 
@@ -2886,37 +3259,71 @@ export default function RooftopPage() {
   },[calibrationDistanceFeet,calibrationPoints,rooftopAnalysis]);
 
   const startScan=useCallback(async ()=>{
-    if (!video) return;
+    if (!image) return;
+    if(ivRef.current)clearInterval(ivRef.current);
+    clearStoredPhotonHunterData();
+    setStoredAnalysisName("");
     setRooftopAnalysis(null);
     setCalibrationPoints([]);
     setCalibrationDistanceFeet("");
     setCalibrationResult(null);
     setCalibrationError("");
-    try {
-      const analysis = await analyzeRooftopVideo(video);
-      setRooftopAnalysis(analysis);
-      console.log("OpenCV rooftop analysis:", analysis);
-    } catch (err) {
-      setCalibrationError(err instanceof Error ? err.message : "OpenCV rooftop analysis failed.");
-      console.log("OpenCV rooftop analysis failed", err);
-    }
-    if(ivRef.current)clearInterval(ivRef.current);
-    setScanning(true);setProgress(0);setDone(false);setPhase(0);setPhasePct(0);setBbox(false);
+    setAnalysisError("");
+    setScanning(true);
+    setProgress(5);
+    setDone(false);
+    setPhase(0);
+    setPhasePct(0);
+    setBbox(false);
+
     const total=PHASES.reduce((s,p)=>s+p.duration,0);
     let el=0,pi=0,pe=0;
     ivRef.current=setInterval(()=>{
       el+=50;pe+=50;
       const dur=PHASES[pi]?.duration??1;
       setPhasePct(Math.min((pe/dur)*100,100));
-      if(pe>=dur){pi++;pe=0;
-        if(pi>=PHASES.length){clearInterval(ivRef.current!);setProgress(100);setDone(true);setScanning(false);setPhase(-1);return;}
-        setPhase(pi);
-      }
-      setProgress(Math.min((el/total)*100,99));
+      if(pe>=dur){pi=Math.min(pi+1,PHASES.length-1);pe=0;setPhase(pi);}
+      setProgress(Math.min((el/total)*88+5,92));
     },50);
-  },[video]);
+
+    try {
+      const analysis = await analyzeRooftopImage(image);
+      setRooftopAnalysis(analysis);
+      setStoredAnalysisName(image.name);
+      console.log("OpenCV rooftop analysis:", analysis);
+      if(ivRef.current) {
+        clearInterval(ivRef.current);
+        ivRef.current = null;
+      }
+      setProgress(100);
+      setDone(true);
+      setScanning(false);
+      setPhase(-1);
+      setPhasePct(100);
+      setBbox(true);
+    } catch (err) {
+      if(ivRef.current) {
+        clearInterval(ivRef.current);
+        ivRef.current = null;
+      }
+      const message = err instanceof Error ? err.message : "OpenCV rooftop analysis failed.";
+      setAnalysisError(`${message} Try another clear rooftop photo.`);
+      clearStoredPhotonHunterData();
+      setStoredAnalysisName("");
+      setCalibrationError("");
+      setRooftopAnalysis(null);
+      setScanning(false);
+      setProgress(0);
+      setDone(false);
+      setPhase(-1);
+      setPhasePct(0);
+      setBbox(false);
+      console.log("OpenCV rooftop analysis failed", err);
+    }
+  },[image]);
 
   const reset=useCallback(()=>{
+    clearStoredPhotonHunterData();
     if (ivRef.current) {
       clearInterval(ivRef.current);
       ivRef.current = null;
@@ -2924,26 +3331,33 @@ export default function RooftopPage() {
     if (fileRef.current) {
       fileRef.current.value = "";
     }
-    setVideo(null);
+    setImage(null);
     setScanning(false);
     setProgress(0);
     setDone(false);
     setPhase(-1);
     setPhasePct(0);
+    setSolarTime(DEMO_SOLAR_START_HOUR);
+    setTab("energy");
     setScanY(0);
     setBbox(false);
     setDragOver(false);
+    setFinHov(null);
+    setCtaBtnHov(false);
+    setGenerating(false);
     setRooftopAnalysis(null);
     setCalibrationPoints([]);
     setCalibrationDistanceFeet("");
     setCalibrationResult(null);
     setCalibrationError("");
+    setAnalysisError("");
+    setStoredAnalysisName("");
   },[]);
 
-  const handleFile=useCallback((f:File)=>{reset();setVideo(f);},[reset]);
+  const handleFile=useCallback((f:File)=>{reset();setImage(f);},[reset]);
   const onDrop=useCallback((e:React.DragEvent)=>{
     e.preventDefault();setDragOver(false);
-    const f=e.dataTransfer.files[0];if(f&&f.type.startsWith("video/"))handleFile(f);
+    const f=e.dataTransfer.files[0];if(f&&f.type.startsWith("image/"))handleFile(f);
   },[handleFile]);
   useEffect(()=>()=>{if(ivRef.current)clearInterval(ivRef.current);},[]);
 
@@ -2955,7 +3369,21 @@ export default function RooftopPage() {
     }
 
     setGenerating(true);
+    const previousStyle = {
+      position: element.style.position,
+      left: element.style.left,
+      top: element.style.top,
+      zIndex: element.style.zIndex,
+    };
     try {
+      Object.assign(element.style, {
+        position: "absolute",
+        left: "0px",
+        top: "0px",
+        zIndex: "-1",
+      });
+      await new Promise<void>((resolve)=>requestAnimationFrame(()=>resolve()));
+
       const canvas = await html2canvas(element, {
         scale: 2,
         useCORS: true,
@@ -2986,8 +3414,9 @@ export default function RooftopPage() {
         heightLeft -= pageUsableHeight;
       }
 
-      pdf.save("solar-feasibility-report.pdf");
+      pdf.save("photon-hunter-rooftop-report.pdf");
     } finally {
+      Object.assign(element.style, previousStyle);
       setGenerating(false);
     }
   },[]);
@@ -3003,13 +3432,13 @@ export default function RooftopPage() {
       ];
     }
     return [
-      {label:"Annual Production",  value:`${metrics.kwh.toLocaleString("en-IN")} kWh`, sub:calibratedSizing ? "Calibrated rooftop generation" : "Estimated yearly generation", icon:<TrendingUp size={15}/>, iconColor:T.teal,   iconBg:T.tealDim,   topAccent:`linear-gradient(90deg,${T.teal},${T.blue})`},
+      {label:"Annual Production",  value:`${metrics.kwh.toLocaleString("en-IN")} kWh`, sub:estimateBasis, icon:<TrendingUp size={15}/>, iconColor:T.teal,   iconBg:T.tealDim,   topAccent:`linear-gradient(90deg,${T.teal},${T.blue})`},
       {label:"System Capacity",    value:`${metrics.kw.toFixed(1)} kW`,                sub:`${metrics.n} modules`,         icon:<Zap size={15}/>,        iconColor:T.amber,  iconBg:T.amberDim},
-      {label:"Energy Coverage",    value:`${annualCoveragePct}%`,                        sub:annualSurplusKwh > 0 ? `Exceeds demand by ${annualSurplusKwh.toLocaleString("en-IN")} kWh/yr` : "Annual demand coverage",      icon:<Clock size={15}/>,      iconColor:T.blue,   iconBg:T.blueDim},
+      {label:"Energy Coverage",    value:`${annualCoveragePct}%`,                        sub:calibratedSizing ? "Calibrated demand coverage" : "Estimated demand coverage",      icon:<Clock size={15}/>,      iconColor:T.blue,   iconBg:T.blueDim},
       {label:"Panel Efficiency",   value:`${curHW.efficiency}%`,                         sub:`${curHW.brand} ${curHW.model}`, icon:<BarChart3 size={15}/>, iconColor:T.purple, iconBg:T.purpleDim},
       {label:"CO2 Reduction",      value:`${annualCo2Display} t/yr`,    sub:"Estimated avoided emissions", icon:<Wind size={15}/>,       iconColor:T.pink,   iconBg:T.pinkDim},
     ];
-  },[annualCo2Display,annualCoveragePct,annualSurplusKwh,calibratedSizing,curHW,metrics]);
+  },[annualCo2Display,annualCoveragePct,calibratedSizing,curHW,estimateBasis,metrics]);
 
   // =========================================================================
   return (
@@ -3040,7 +3469,7 @@ export default function RooftopPage() {
           >
             <Cpu size={16} color="#4ade80" />
             <span style={{fontSize:"12px",fontWeight:600,letterSpacing:"0.08em",color:"#cbd5e1",textTransform:"uppercase"}}>
-              Zenith Enterprise OS v6.0
+              Photon Hunter
             </span>
           </motion.div>
 
@@ -3052,7 +3481,7 @@ export default function RooftopPage() {
                 style={{fontSize:"clamp(32px,4.2vw,52px)",fontWeight:900,lineHeight:1.1,
                   letterSpacing:"-0.035em",margin:"0 0 4px",color:T.text}}
               >
-                AI Rooftop Solar
+                Photon Hunter
               </motion.h1>
               <motion.h1
                 initial={{opacity:0,y:30}} animate={{opacity:1,y:0}} transition={{duration:0.7,ease:[0.22,1,0.36,1],delay:0.25}}
@@ -3062,13 +3491,13 @@ export default function RooftopPage() {
                   WebkitBackgroundClip:"text",WebkitTextFillColor:"transparent",
                 }}
               >
-                Feasibility Analysis
+                Photo-to-Layout Feasibility
               </motion.h1>
               <motion.p
                 initial={{opacity:0,y:20}} animate={{opacity:1,y:0}} transition={{duration:0.6,delay:0.35}}
                 style={{fontSize:"15px",color:T.textMid,lineHeight:1.7,maxWidth:"400px",margin:"0 0 28px"}}
               >
-                Computer-vision/OpenCV-assisted rooftop analysis for practical solar feasibility.
+                Upload a rooftop photo, detect the roof polygon, calibrate scale, and generate a solar layout estimate.
               </motion.p>
             </motion.div>
 
@@ -3083,16 +3512,24 @@ export default function RooftopPage() {
 
           {/* Status Banner */}
           <div style={{padding:"4px 0 0"}}>
-            <StatusBanner done={done} running={scanning} etaSeconds={remainingSeconds}/>
+            <StatusBanner done={done} running={scanning} etaSeconds={remainingSeconds} error={analysisError}/>
           </div>
+
+          <JourneyStrip
+            hasImage={image !== null}
+            running={scanning}
+            analysisDone={done && rooftopAnalysis !== null}
+            calibrated={calibratedSizing !== null}
+            error={analysisError.length > 0}
+          />
 
           {/* VIDEO UPLOAD */}
           <motion.div variants={fadeUp}>
             <div style={{...cs, boxShadow:"0 4px 24px rgba(0,0,0,0.3)"}}>
               <div style={{padding:"18px 18px 0",display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"14px"}}>
                 <div>
-                  <p style={{fontSize:"13px",fontWeight:700,color:T.text}}>Video Upload Scanner</p>
-                  <p style={{fontSize:"10px",color:T.textDim,marginTop:"2px"}}>Drone or handheld rooftop footage</p>
+                  <p style={{fontSize:"13px",fontWeight:700,color:T.text}}>Rooftop Photo Analysis</p>
+                  <p style={{fontSize:"10px",color:T.textDim,marginTop:"2px"}}>Clear rooftop image for roof detection</p>
                 </div>
                 {(scanning||done)&&(
                   <motion.button onClick={reset}
@@ -3111,7 +3548,7 @@ export default function RooftopPage() {
                     {
                       mode: "feasibility" as const,
                       icon: <Sun size={14}/>,
-                      title: "Use Solar Feasibility",
+                      title: "Use Payback Pulse Context",
                       subtitle: "LOCATION + NASA DATA",
                       detail: hasService1SolarData
                         ? `${service1SolarProductionPerKWDay?.toFixed(2)} kWh/kW/day detected`
@@ -3197,6 +3634,11 @@ export default function RooftopPage() {
                     Feasibility data is unavailable, so production will fall back to Independent Scan assumptions.
                   </p>
                 )}
+                {analysisError && (
+                  <div style={{margin:"0 0 12px",padding:"12px 14px",borderRadius:"10px",border:"1px solid rgba(248,113,113,0.28)",background:"rgba(127,29,29,0.18)",color:"#fecaca",fontSize:"11px",lineHeight:1.55}}>
+                    {analysisError}
+                  </div>
+                )}
                 <div
                   onDragOver={e=>{e.preventDefault();setDragOver(true);}}
                   onDragLeave={()=>setDragOver(false)} onDrop={onDrop}
@@ -3209,7 +3651,7 @@ export default function RooftopPage() {
                   }}
                   role="button"
                   tabIndex={0}
-                  aria-label="Upload rooftop video"
+                  aria-label="Upload rooftop photo"
                   style={{position:"relative",borderRadius:"10px",overflow:"hidden",cursor:"pointer",minHeight:"190px",
                     background:dragOver?"rgba(0,212,170,0.06)":"rgba(0,0,0,0.25)",
                     border:`1px dashed ${dragOver?T.tealBorder:(scanning?"rgba(0,212,170,0.25)":"rgba(255,255,255,0.09)")}`,
@@ -3304,27 +3746,27 @@ export default function RooftopPage() {
                           <Upload size={18}/>
                         </motion.div>
                         <p style={{fontSize:"13px",fontWeight:700,color:T.text,marginBottom:"3px"}}>
-                          {video ? "Video uploaded. Ready to scan." : "Primary: Upload roof video (required)"}
+                          {image ? "Photo uploaded. Ready to analyze." : "Primary: Upload rooftop photo (required)"}
                         </p>
                         <p style={{fontSize:"10px",color:T.textDim,marginBottom:"12px"}}>
-                          {video?.name ?? "Drag and drop or click - MP4, MOV, AVI"}
+                          {image?.name ?? "Drag and drop or click - JPG, PNG, WEBP"}
                         </p>
                         {/* Premium upload button */}
                         <motion.button
                           whileHover={{scale:1.06}} whileTap={{scale:0.93,transition:{duration:0.08}}}
                           onClick={e=>{e.stopPropagation();startScan();}}
-                          disabled={!video}
-                          aria-label="Run scan after video upload"
-                          title="Run scan after video upload"
+                          disabled={!image}
+                          aria-label="Analyze rooftop photo"
+                          title="Analyze rooftop photo"
                           style={{position:"relative",display:"flex",alignItems:"center",gap:"5px",
                             padding:"10px 22px",borderRadius:"10px",
-                            background:T.green,border:"none",color:"#fff",fontSize:"13px",fontWeight:800,cursor:video?"pointer":"not-allowed",
-                            opacity:video?1:0.4,
+                            background:T.green,border:"none",color:"#fff",fontSize:"13px",fontWeight:800,cursor:image?"pointer":"not-allowed",
+                            opacity:image?1:0.4,
                             boxShadow:`0 0 0 0px rgba(34,197,94,0.3), 0 0 22px rgba(34,197,94,0.35)`,
                             overflow:"hidden",
                           }}
                         >
-                          <Play size={12}/>Run Scan (Upload Video)
+                          <Play size={12}/>Run Scan
                         </motion.button>
                       </>
                     ):scanning?(
@@ -3358,13 +3800,13 @@ export default function RooftopPage() {
                           </motion.div>
                         </motion.div>
                         <p style={{fontSize:"12px",fontWeight:700,color:T.green}}>Analysis Complete</p>
-                        <p style={{fontSize:"10px",color:T.textDim,marginTop:"3px"}}>{video?.name??"Demo rooftop"}</p>
+                        <p style={{fontSize:"10px",color:T.textDim,marginTop:"3px"}}>{image?.name || storedAnalysisName || "Restored rooftop analysis"}</p>
                       </div>
                     )}
                   </div>
                 </div>
 
-                <input id="rooftop-video-input" ref={fileRef} type="file" accept="video/*" aria-label="Rooftop video file input" style={{display:"none"}}
+                <input id="rooftop-image-input" ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" aria-label="Rooftop photo file input" style={{display:"none"}}
                   onChange={e=>{
                     const f=e.target.files?.[0];
                     if(f) handleFile(f);
@@ -3434,8 +3876,8 @@ export default function RooftopPage() {
           >
             <div style={{padding:"18px 18px 4px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
               <div>
-                <p style={{fontSize:"13px",fontWeight:700,color:T.text}}>Hardware Configurator</p>
-                <p style={{fontSize:"10px",color:T.textDim,marginTop:"2px"}}>Solar panel tier · {curSite.name}</p>
+                <p style={{fontSize:"13px",fontWeight:700,color:T.text}}>Module Assumption</p>
+                <p style={{fontSize:"10px",color:T.textDim,marginTop:"2px"}}>{estimateBasis} · {curSite.name}</p>
               </div>
               <div style={{display:"flex",alignItems:"center",gap:"5px",padding:"5px 11px",borderRadius:"7px",
                 background:"rgba(255,255,255,0.04)",border:`1px solid ${T.border}`,fontSize:"10px",color:T.textMid}}>
@@ -3463,9 +3905,8 @@ export default function RooftopPage() {
                       ? [
                           {l:"Calibrated Roof",v:`${Math.round(calibratedSizing.estimatedRoofAreaSqFt).toLocaleString("en-IN")} sq ft`},
                           {l:"Usable Solar Area",v:`${Math.round(calibratedSizing.usableRoofAreaSqFt).toLocaleString("en-IN")} sq ft`},
-                          {l:"Production Basis",v:calibratedSizing.solarProductionSource === "service1"
-                            ? `${calibratedSizing.solarProductionPerKWDay.toFixed(2)} kWh/kW/day`
-                            : "India avg fallback"},
+                          {l:"Layout Basis",v:reportLayoutBasis},
+                          {l:"Production Basis",v:reportProductionBasis},
                         ]
                       : []),
                     ...(SHOW_PRICING
@@ -3483,40 +3924,105 @@ export default function RooftopPage() {
                       <p style={{fontSize:"13px",fontWeight:700,color:T.text}}>{s.v}</p>
                     </div>
                   ))}
-                  <div style={{marginLeft:"auto"}}>
-                    <motion.button
-                      onClick={generateReport}
-                      disabled={generating}
-                      whileHover={{scale:1.05}} whileTap={{scale:0.93,transition:{duration:0.08}}}
-                      aria-label="Generate rooftop report"
-                      style={{position:"relative",display:"flex",alignItems:"center",gap:"6px",
-                        padding:"9px 20px",borderRadius:"9px",background:T.green,border:"none",
-                        color:"#fff",fontSize:"12px",fontWeight:700,cursor:generating?"wait":"pointer",overflow:"hidden",
-                        opacity:generating?0.8:1,
-                        boxShadow:`0 0 20px rgba(34,197,94,0.35)`,
-                      }}>
-                      {generating ? "Generating..." : "Generate Report"}
-                      {!generating?<ChevronRight size={13}/>:null}
-                    </motion.button>
-                  </div>
                 </div>
               </motion.div>
             </div>
           </motion.div>
 
-          {/* 3D visualization */}
+          {/* GENERATED PANEL LAYOUT */}
           <motion.div variants={fadeUp}>
             <div style={{...cs,boxShadow:"0 4px 24px rgba(0,0,0,0.3)",overflow:"hidden"}}>
               <div style={{padding:"18px 18px 0",display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"12px",gap:"12px",flexWrap:"wrap"}}>
                 <div>
-                  <p style={{fontSize:"13px",fontWeight:700,color:T.text}}>3D Roof Visualization</p>
-                  <p style={{fontSize:"10px",color:T.textDim,marginTop:"2px"}}>AI-reconstructed house-roof layout · {curSite.name}</p>
+                  <p style={{fontSize:"13px",fontWeight:700,color:T.text}}>Generated Panel Layout</p>
+                  <p style={{fontSize:"10px",color:T.textDim,marginTop:"2px"}}>
+                    {calibratedSizing
+                      ? "Generated from detected roof area, calibration, and module assumptions"
+                      : done
+                        ? "Layout preview awaiting calibration"
+                        : "Pre-scan layout preview"} · {curSite.name}
+                  </p>
                 </div>
+                {is3DPanelCapped && (
+                  <p style={{fontSize:"10px",color:T.amber,marginTop:"4px"}}>
+                    Showing {visualPanelCount} of {metrics.n} modules in 3D for browser performance. Feasibility results still use the full calculated count.
+                  </p>
+                )}
                 <span style={{display:"flex",alignItems:"center",gap:"4px",fontSize:"10px",color:T.textDim}}>
                   <Eye size={10}/>Interactive
                 </span>
               </div>
               <div style={{padding:"0 18px 18px"}}>
+                {done && analyzedFrame && analyzedCandidate && (
+                  <div style={{...cs,padding:"14px",background:"rgba(0,0,0,0.32)",marginBottom:"14px",borderColor:T.tealBorder}}>
+                    <div style={{display:"flex",justifyContent:"space-between",gap:"12px",alignItems:"flex-start",marginBottom:"12px",flexWrap:"wrap"}}>
+                      <div>
+                        <p style={{fontSize:"12px",fontWeight:800,color:T.text,margin:0}}>Analysis to Layout Trace</p>
+                        <p style={{fontSize:"10px",color:T.textDim,marginTop:"3px",lineHeight:1.5}}>
+                          The 3D panel view is an estimated feasibility layout derived from calibrated roof area, panel count, selected module assumptions, and detected roof aspect information. It is not an exact 3D reconstruction of the uploaded rooftop.
+                        </p>
+                      </div>
+                      <span style={{fontSize:"10px",fontFamily:"monospace",color:T.teal}}>
+                        image {rooftopAnalysis?.analysis?.selectedFrameIndex ?? "--"}
+                      </span>
+                    </div>
+
+                    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:"12px",alignItems:"stretch"}}>
+                      <div style={{position:"relative",borderRadius:"12px",overflow:"hidden",border:`1px solid ${T.borderHi}`,background:"rgba(0,0,0,0.35)"}}>
+                        <div style={{position:"absolute",left:"8px",top:"8px",zIndex:2,fontSize:"8px",fontWeight:900,color:T.teal,background:"rgba(0,0,0,0.62)",border:`1px solid ${T.tealBorder}`,borderRadius:"999px",padding:"3px 7px",textTransform:"uppercase",letterSpacing:"0.07em"}}>
+                          1 · Analyzed photo
+                        </div>
+                        <img
+                          src={analyzedFrame.dataUrl}
+                          alt="Analyzed rooftop photo with detected roof boundary"
+                          style={{display:"block",width:"100%",height:"118px",objectFit:"cover"}}
+                        />
+                        <svg
+                          viewBox={`0 0 ${rooftopAnalysis?.analysis?.imageWidth ?? analyzedFrame.width} ${rooftopAnalysis?.analysis?.imageHeight ?? analyzedFrame.height}`}
+                          preserveAspectRatio="none"
+                          style={{position:"absolute",inset:0,width:"100%",height:"100%",pointerEvents:"none"}}
+                        >
+                          <polygon
+                            points={analyzedPolygonPoints}
+                            fill="rgba(0,212,170,0.18)"
+                            stroke={T.teal}
+                            strokeWidth={Math.max(rooftopAnalysis?.analysis?.imageWidth ?? analyzedFrame.width, rooftopAnalysis?.analysis?.imageHeight ?? analyzedFrame.height) / 180}
+                          />
+                        </svg>
+                        <div style={{position:"absolute",left:"8px",bottom:"8px",fontSize:"9px",fontWeight:800,color:T.text,background:"rgba(0,0,0,0.58)",border:`1px solid ${T.border}`,borderRadius:"999px",padding:"3px 8px"}}>
+                          Detected roof boundary
+                        </div>
+                      </div>
+
+                      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"8px"}}>
+                        <div style={{gridColumn:"1 / -1",fontSize:"8px",fontWeight:900,color:T.teal,textTransform:"uppercase",letterSpacing:"0.07em"}}>
+                          2 · Detected/calibrated boundary
+                        </div>
+                        {[
+                          {l:"Pixel Area",v:`${Math.round(analyzedCandidate.pixelArea).toLocaleString("en-IN")} px²`},
+                          {l:"Scale",v:calibrationResult ? `${calibrationResult.calibration.pixelsPerFoot.toFixed(2)} px/ft` : "Awaiting calibration"},
+                          {l:"Roof Area",v:calibratedSizing ? `${Math.round(calibratedSizing.estimatedRoofAreaSqFt).toLocaleString("en-IN")} sq ft` : "Not calibrated"},
+                          {l:"Usable Area",v:calibratedSizing ? `${Math.round(calibratedSizing.usableRoofAreaSqFt).toLocaleString("en-IN")} sq ft` : "Not calibrated"},
+                        ].map((item)=>(
+                          <div key={item.l} style={{border:`1px solid ${T.border}`,borderRadius:"10px",background:"rgba(255,255,255,0.03)",padding:"9px"}}>
+                            <p style={{fontSize:"8px",color:T.textDim,textTransform:"uppercase",letterSpacing:"0.07em",marginBottom:"3px"}}>{item.l}</p>
+                            <p style={{fontSize:"11px",fontWeight:800,color:T.text}}>{item.v}</p>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div style={{border:`1px solid ${T.border}`,borderRadius:"12px",background:"rgba(255,255,255,0.03)",padding:"12px"}}>
+                        <p style={{fontSize:"9px",color:T.teal,textTransform:"uppercase",fontWeight:800,letterSpacing:"0.08em",marginBottom:"8px"}}>3 · Estimated 3D layout basis</p>
+                        <div style={{display:"grid",gap:"6px",fontSize:"11px",color:T.textMid,lineHeight:1.45}}>
+                          <span><strong style={{color:T.text}}>{metrics.n}</strong> modules using {curHW.brand}</span>
+                          <span><strong style={{color:T.text}}>{metrics.kw.toFixed(1)} kW</strong> calculated capacity</span>
+                          <span>{reportLayoutBasis}</span>
+                          <span>{reportProductionBasis}</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
                 <div style={{height:"clamp(420px,72vh,820px)",borderRadius:"18px",overflow:"hidden",background:"linear-gradient(180deg,rgba(3,12,33,0.96),rgba(4,10,22,0.88))"}}>
                   <Suspense fallback={
                     <div style={{display:"flex",alignItems:"center",justifyContent:"center",height:"100%"}}>
@@ -3534,6 +4040,10 @@ export default function RooftopPage() {
                       starsCount={starsCount}
                       panelTilt={panelTilt}
                       panelAzimuth={panelAzimuth}
+                      layoutConfig={visualPanelLayoutConfig}
+                      layoutGenerated={calibratedSizing !== null}
+                      officialPanelCount={metrics.n}
+                      systemCapacityKW={metrics.kw}
                     />
                   </Suspense>
                 </div>
@@ -3592,7 +4102,7 @@ export default function RooftopPage() {
             <div style={{padding:"18px 18px 6px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
               <div>
                 <p style={{fontSize:"13px",fontWeight:700,color:T.text}}>Performance Analytics</p>
-                <p style={{fontSize:"10px",color:T.textDim,marginTop:"2px"}}>12-month forecast · {curSite.name}</p>
+                <p style={{fontSize:"10px",color:T.textDim,marginTop:"2px"}}>{estimateBasis} · {curSite.name}</p>
               </div>
               <div style={{display:"flex",borderRadius:"9px",overflow:"hidden",
                 border:`1px solid ${T.border}`,backdropFilter:"blur(8px)"}}>
@@ -3683,7 +4193,7 @@ export default function RooftopPage() {
               : [
                   {title:"Energy Coverage",value:`${annualCoveragePct}%`,
                     desc:annualSurplusKwh > 0
-                      ? `System exceeds yearly demand by ${annualSurplusKwh.toLocaleString("en-IN")} kWh and can export surplus energy.`
+                      ? `System exceeds yearly demand by ${annualSurplusKwh.toLocaleString("en-IN")} kWh, showing export potential.`
                       : "Share of yearly demand estimated to be covered by rooftop generation.",
                     icon:<Clock size={15}/>,color:T.teal,detail:annualSurplusKwh > 0
                       ? `${annualSurplusKwh.toLocaleString("en-IN")} kWh annual surplus / export potential`
@@ -3766,19 +4276,26 @@ export default function RooftopPage() {
             }}
           >
             <div style={{marginBottom:"24px",paddingBottom:"18px",borderBottom:`1px solid ${T.border}`}}>
-              <h1 style={{fontSize:"30px",fontWeight:900,letterSpacing:"-0.03em",margin:"0 0 10px"}}>Solar Feasibility Report</h1>
+              <h1 style={{fontSize:"30px",fontWeight:900,letterSpacing:"-0.03em",margin:"0 0 10px"}}>Photon Hunter Rooftop Report</h1>
               <p style={{fontSize:"13px",color:T.textMid,margin:"0 0 4px"}}>Generated: {initialDate.toLocaleDateString("en-IN")}</p>
               <p style={{fontSize:"13px",color:T.textMid,margin:"0 0 4px"}}>Location: {curSite.name}</p>
+              <p style={{fontSize:"13px",color:T.textMid,margin:"0 0 4px"}}>Status: {reportReadiness}</p>
+              <p style={{fontSize:"13px",color:T.textMid,margin:"0 0 4px"}}>Estimate basis: {estimateBasis}</p>
               <p style={{fontSize:"13px",color:T.textMid,margin:"0"}}>System: {curHW.brand} {curHW.model} · {metrics.n} panels</p>
               {annualSurplusKwh > 0 && (
                 <p style={{fontSize:"13px",color:T.teal,margin:"12px 0 0"}}>
-                  System exceeds yearly demand by {annualSurplusKwh.toLocaleString("en-IN")} kWh and can export surplus energy.
+                  System exceeds yearly demand by {annualSurplusKwh.toLocaleString("en-IN")} kWh, showing export potential.
                 </p>
               )}
               {calibratedSizing && (
                 <p style={{fontSize:"12px",color:T.textDim,margin:"12px 0 0",lineHeight:1.6}}>
                   Calibrated roof area is estimated from the OpenCV roof polygon and user-provided distance.
                   Usable solar area applies a {(calibratedSizing.usableRoofFactor * 100).toFixed(0)}% allowance for setbacks, access space, mounting gaps, and non-usable portions.
+                </p>
+              )}
+              {!calibratedSizing && (
+                <p style={{fontSize:"12px",color:T.amber,margin:"12px 0 0",lineHeight:1.6}}>
+                  This report is a pre-calibration estimate. Complete scale calibration before using roof area, panel count, or capacity for final planning.
                 </p>
               )}
             </div>
@@ -3806,11 +4323,13 @@ export default function RooftopPage() {
                   ["Panel Count", `${metrics.n}`],
                   ["Panel Efficiency", `${curHW.efficiency}%`],
                   ["Total Capacity", `${metrics.kw.toFixed(1)} kW`],
+                  ["Layout Basis", reportLayoutBasis],
                   ...(calibratedSizing
                     ? [
                         ["Estimated Roof Area", `${Math.round(calibratedSizing.estimatedRoofAreaSqFt).toLocaleString("en-IN")} sq ft`],
                         ["Usable Solar Area", `${Math.round(calibratedSizing.usableRoofAreaSqFt).toLocaleString("en-IN")} sq ft`],
                         ["Panel Area Assumption", `${calibratedSizing.panelAreaSqFt} sq ft/module`],
+                        ["Calibration Distance", `${calibrationResult?.calibration.realDistanceFeet.toFixed(2) ?? "0.00"} ft`],
                       ]
                     : []),
                 ].map(([label,value])=>(
@@ -3826,13 +4345,8 @@ export default function RooftopPage() {
                 {[
                   ["Annual Demand", `${annualConsumption.toLocaleString("en-IN")} kWh`],
                   ["Annual Generation", `${metrics.kwh.toLocaleString("en-IN")} kWh`],
-                  ...(calibratedSizing
-                    ? [
-                        ["Solar Production Basis", calibratedSizing.solarProductionSource === "service1"
-                          ? `${calibratedSizing.solarProductionPerKWDay.toFixed(2)} kWh/kW/day from Service 1`
-                          : "Fallback India average"],
-                      ]
-                    : []),
+                  ["Energy Coverage", `${annualCoveragePct}%`],
+                  ["Solar Production Basis", reportProductionBasis],
                   ["Surplus / Export", `${annualSurplusKwh.toLocaleString("en-IN")} kWh`],
                   ["CO2 Saved / Year", `${annualCo2Display} t`],
                   ["CO2 Saved / 25 Years", `${annualCo2LifetimeDisplay} t`],
@@ -3843,6 +4357,20 @@ export default function RooftopPage() {
                   </div>
                 ))}
               </div>
+            </div>
+
+            <div style={{marginTop:"16px",padding:"18px",borderRadius:"14px",background:"rgba(255,255,255,0.03)",border:`1px solid ${T.border}`}}>
+              <h2 style={{fontSize:"15px",fontWeight:800,margin:"0 0 10px"}}>Verification Notes</h2>
+              {[
+                `Results use the same ${calibratedSizing ? "calibrated" : "estimated"} metrics shown on the Photon Hunter page.`,
+                `Module changes update panel count, capacity, annual generation, coverage, CO2 impact, and report values together.`,
+                calibratedSizing
+                  ? "Calibration, detected roof area, usable area, and module assumptions are included in this report."
+                  : "Final rooftop sizing remains provisional until calibration is completed.",
+                ...(calibrationResult?.calibration.warnings ?? []),
+              ].map((note)=>(
+                <p key={note} style={{fontSize:"12px",color:T.textMid,lineHeight:1.55,margin:"0 0 6px"}}>{note}</p>
+              ))}
             </div>
           </div>
 
@@ -3866,9 +4394,9 @@ export default function RooftopPage() {
                         Ready to go solar?
                       </h2>
                       <p style={{fontSize:"13px",color:T.textMid,maxWidth:"420px",margin:"0 auto 28px",lineHeight:1.65}}>
-                        {SHOW_PRICING
-                          ? "Your AI analysis is locked in. Get an installer quote or download the full feasibility report."
-                          : "Your AI analysis is locked in. Request installer contact or download the full feasibility report."}
+                        {calibratedSizing
+                          ? "Your calibrated rooftop estimates are ready. Download the full feasibility report."
+                          : "Your photo analysis is complete. Calibrate roof area to refine rooftop-based estimates."}
                       </p>
                       <div style={{display:"flex",gap:"10px",justifyContent:"center",flexWrap:"wrap"}}>
                         {/* Primary CTA with pulsing halo */}
@@ -3881,12 +4409,15 @@ export default function RooftopPage() {
                             }}
                           />
                           <motion.button
+                            onClick={generateReport}
+                            disabled={generating}
                             whileHover={{scale:1.05}} whileTap={{scale:0.93}}
                             onHoverStart={()=>setCtaBtnHov(true)} onHoverEnd={()=>setCtaBtnHov(false)}
-                            aria-label={SHOW_PRICING ? "Get installer quote" : "Request installer contact"}
+                            aria-label="Generate rooftop report"
                             style={{position:"relative",zIndex:1,display:"flex",alignItems:"center",gap:"6px",
                               padding:"11px 26px",borderRadius:"10px",background:T.green,border:"none",
-                              color:"#fff",fontSize:"13px",fontWeight:700,cursor:"pointer",overflow:"hidden",
+                              color:"#fff",fontSize:"13px",fontWeight:700,cursor:generating?"wait":"pointer",overflow:"hidden",
+                              opacity:generating?0.8:1,
                               boxShadow:`0 0 ${ctaBtnHov?"40px":"20px"} rgba(34,197,94,${ctaBtnHov?"0.55":"0.32"})`,
                               transition:"box-shadow 0.3s",
                             }}>
@@ -3901,18 +4432,19 @@ export default function RooftopPage() {
                                 />
                               )}
                             </AnimatePresence>
-                            <Download size={14}/>{SHOW_PRICING ? "Get Installer Quote" : "Request Installer Contact"}
+                            <Download size={14}/>{generating ? "Generating..." : "Generate Rooftop Report"}
                           </motion.button>
                         </div>
-
                         <motion.button
-                          whileHover={{scale:1.03,borderColor:T.borderHi}} whileTap={{scale:0.96}}
-                          aria-label="Download full rooftop report"
-                          style={{display:"flex",alignItems:"center",gap:"6px",padding:"11px 26px",borderRadius:"10px",
-                            background:"rgba(255,255,255,0.05)",border:`1px solid ${T.borderHi}`,
-                            color:T.text,fontSize:"13px",fontWeight:600,cursor:"pointer",backdropFilter:"blur(14px)",
+                          onClick={()=>router.push(SERVICE_BY_ID.service5.href)}
+                          whileHover={{scale:1.05}} whileTap={{scale:0.93}}
+                          aria-label="Continue to Grid Guardian"
+                          style={{display:"flex",alignItems:"center",gap:"6px",
+                            padding:"11px 26px",borderRadius:"10px",background:"rgba(255,255,255,0.05)",
+                            border:`1px solid ${T.tealBorder}`,color:T.text,fontSize:"13px",fontWeight:700,cursor:"pointer",
+                            boxShadow:"0 0 20px rgba(0,212,170,0.12)",
                           }}>
-                          <FileText size={14}/>Download Full Report
+                          <ChevronRight size={14}/>Continue to Grid Guardian
                         </motion.button>
                       </div>
                     </div>

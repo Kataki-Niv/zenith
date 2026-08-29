@@ -1,16 +1,9 @@
 "use client";
 
 import { Canvas, useFrame } from "@react-three/fiber";
-import type { ThreeElements } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
 import { useRef } from "react";
 import * as THREE from "three";
-
-declare global {
-  namespace JSX {
-    interface IntrinsicElements extends ThreeElements {}
-  }
-}
 
 type Vec3 = [number, number, number];
 

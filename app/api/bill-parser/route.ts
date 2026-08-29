@@ -1,9 +1,17 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
-
 export async function POST(req: Request) {
   try {
+    const apiKey = process.env.GEMINI_API_KEY;
+
+    if (!apiKey) {
+      return Response.json(
+        { error: "Gemini API key missing." },
+        { status: 503 }
+      );
+    }
+
+    const genAI = new GoogleGenerativeAI(apiKey);
     // 1️⃣ Read uploaded file
     const formData = await req.formData();
     const file = formData.get("file") as File;

@@ -1,15 +1,20 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 
-const apiKey = process.env.GEMINI_API_KEY;
-
-if (!apiKey) {
-  throw new Error("GEMINI_API_KEY missing");
-}
-
-const genAI = new GoogleGenerativeAI(apiKey);
-
 export async function POST(req: Request) {
   try {
+    const apiKey = process.env.GEMINI_API_KEY;
+
+    if (!apiKey) {
+      return Response.json(
+        {
+          error: "Gemini API key missing.",
+          text: "{}",
+        },
+        { status: 503 }
+      );
+    }
+
+    const genAI = new GoogleGenerativeAI(apiKey);
     const { image } = await req.json();
 
     const model = genAI.getGenerativeModel({

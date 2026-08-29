@@ -1,54 +1,42 @@
 "use client"
 
-import React, { useEffect, useState } from "react"
+import React, { useState } from "react"
 import { useRouter } from "next/navigation"
-import { motion, AnimatePresence, useScroll, useTransform } from "framer-motion"
+import { motion, AnimatePresence, useScroll, useTransform, type MotionValue } from "framer-motion"
 import {
-  ArrowRight, Sun, BarChart3, Cpu, CheckCircle2,
-  Zap, Shield, Calculator, ChevronDown, Menu, X,
-  Play, Star, Users, Building, MapPin, IndianRupee, Leaf
+  Sun, Cpu, CheckCircle2,
+  Zap, Shield, Calculator, ChevronDown,
+  Play, Star, Building, MapPin, IndianRupee
 } from "lucide-react"
+import { SERVICE_BY_ID } from "@/lib/services"
 
 // ================= CONSTANTS & DATA =================
 
-const NAV_LINKS = [
-  { id: "get-started", label: "Get Started" },
-  { id: "features", label: "Features" },
-  { id: "how-it-works", label: "Why Zenith" },
-  { id: "intelligence", label: "Intelligence" },
-  { id: "testimonials", label: "Testimonials" },
-  { id: "pricing", label: "Pricing" },
-  { id: "faq", label: "FAQ" }
-]
-
-
-
-
 const BENTO_FEATURES = [
   {
-    title: "Deterministic Financial Modeling",
+    title: "Financial Intelligence",
     desc: "Get precise payback periods, IRR, and NPV calculations customized to your state's grid tariffs.",
     icon: <Calculator size={24} className="text-emerald-400" />,
     colSpan: "md:col-span-2",
     delay: 0.1
   },
   {
-    title: "Subsidy Logic",
+    title: "Subsidy Intelligence",
     desc: "Applies PM Surya Ghar subsidy rules based on MNRE guidelines for eligibility estimates.",
     icon: <Shield size={24} className="text-cyan-400" />,
     colSpan: "md:col-span-1",
     delay: 0.2
   },
   {
-    title: "AI Explanations",
+    title: "Explainable AI Insights",
     desc: "Complex tier-based tariffs broken down into readable, actionable language.",
     icon: <Cpu size={24} className="text-purple-400" />,
     colSpan: "md:col-span-1",
     delay: 0.3
   },
   {
-    title: "Installer Export",
-    desc: "Generate white-labeled PDF proposals to close residential clients faster.",
+    title: "Rooftop & Generation Intelligence",
+    desc: "Estimate viable system size, expected generation, and roof-fit potential before a physical site visit.",
     icon: <Building size={24} className="text-amber-400" />,
     colSpan: "md:col-span-2",
     delay: 0.4
@@ -57,24 +45,24 @@ const BENTO_FEATURES = [
 
 const TESTIMONIALS = [
   {
-    name: "Manya Tiwari Roy",
-    role: "Homeowner, Bengaluru",
-    text: "The idea behind Zenith is a game-changer. Providing homeowners with a deterministic ROI and a transparent look at the solar process is exactly what’s missing in the market right now."
+    name: "Homeowner Perspective",
+    role: "Early prototype feedback",
+    text: "Zenith makes the solar decision feel much clearer by showing payback, subsidy impact, and savings in one place."
   },
   {
-    name: "Akshat Roy",
-    role: "Renewable Energy Consultant",
-    text: "The automated system sizing approach solves the biggest bottleneck in residential solar—the site survey. This reduces time-to-deploy significantly."
+    name: "Energy Consultant Perspective",
+    role: "Early prototype feedback",
+    text: "The bill-to-feasibility flow could reduce the confusion homeowners face before speaking with installers."
   },
   {
-    name: "Neelam Kumari",
-    role: "EPC Manager, Patna",
-    text: "Zenith bridges the trust gap. Auto subsidy and tariff analysis makes solar accessible and understandable for everyone."
+    name: "EPC Workflow Perspective",
+    role: "Early prototype feedback",
+    text: "Subsidy and tariff explanations are useful because most residential customers struggle to understand the real net cost."
   },
   {
-    name: "Jaisheel Kumar",
-    role: "Installer Partner, Delhi",
-    text: "Connecting vetted installers with homeowners who already have high-accuracy feasibility reports creates a seamless ecosystem."
+    name: "Installer Perspective",
+    role: "Early prototype feedback",
+    text: "A structured report would make it easier for installers to explain system sizing and financial outcomes to leads."
   }
 ]
 
@@ -104,15 +92,8 @@ const navigateProtected = (path: string) => {
 };
 
 
-  const [isScrolled, setIsScrolled] = useState(false)
   const { scrollYProgress } = useScroll()
   const opacity = useTransform(scrollYProgress, [0, 0.05], [1, 0])
-
-  useEffect(() => {
-    const handleScroll = () => setIsScrolled(window.scrollY > 50)
-    window.addEventListener("scroll", handleScroll)
-    return () => window.removeEventListener("scroll", handleScroll)
-  }, [])
 
   return (
     <div className="min-h-screen bg-[#06090f] text-gray-50 font-sans selection:bg-emerald-500/30 overflow-x-hidden">
@@ -163,10 +144,9 @@ function HeroSection({
   opacity,
   navigateProtected
 }: {
-  opacity: any;
+  opacity: MotionValue<number>;
   navigateProtected: (path: string) => void;
 }) {
-   const router = useRouter();
   return (
 <section
   id="get-started"
@@ -222,8 +202,8 @@ function ProblemSolutionSection() {
   return (
     <section className="w-full max-w-[84rem] mx-auto px-16 lg:px-20 py-24 scroll-mt-12" id="how-it-works">
       <div className="text-center mb-18">
-        <h2 className="text-4xl md:text-5xl font-bold mb-6">Stop guessing your ROI.</h2>
-        <p className="text-xl text-gray-400 max-w-2xl mx-auto">Zenith brings deterministic intelligence to your roof — quick, accurate feasibility and subsidy insights without the sales call.</p>
+        <h2 className="text-4xl md:text-5xl font-bold mb-6">From guesswork to solar clarity.</h2>
+        <p className="text-xl text-gray-400 max-w-2xl mx-auto">Zenith turns bills, roof details, tariffs, and subsidy rules into clear feasibility, savings, and payback insights for Indian rooftop solar.</p>
       </div>
 
       <div className="grid md:grid-cols-2 gap-8">
@@ -233,9 +213,9 @@ function ProblemSolutionSection() {
             <h3 className="text-2xl font-semibold text-gray-300">The Old Way</h3>
           </div>
           <ul className="space-y-6 text-gray-400">
-            <li className="flex items-start gap-3"><span className="text-red-400 mt-1">✗</span> Wait days for physical site visits.</li>
-            <li className="flex items-start gap-3"><span className="text-red-400 mt-1">✗</span> Confusing quotes with hidden BOS costs.</li>
-            <li className="flex items-start gap-3"><span className="text-red-400 mt-1">✗</span> Unclear tracking of MNRE subsidy disbursement.</li>
+            <li className="flex items-start gap-3"><span className="text-red-400 mt-1">✗</span> Manual site visits before basic feasibility is clear.</li>
+            <li className="flex items-start gap-3"><span className="text-red-400 mt-1">✗</span> Quotes that make system size, costs, and savings hard to compare.</li>
+            <li className="flex items-start gap-3"><span className="text-red-400 mt-1">✗</span> Subsidy rules and state tariffs scattered across confusing sources.</li>
           </ul>
         </div>
 
@@ -246,9 +226,9 @@ function ProblemSolutionSection() {
             <h3 className="text-2xl font-semibold text-white">The Zenith Way</h3>
           </div>
           <ul className="space-y-6 text-gray-300 relative z-10">
-            <li className="flex items-start gap-3"><CheckCircle2 className="text-emerald-400 mt-0.5" size={20} /> Automated system sizing based on usage & roof area.</li>
-            <li className="flex items-start gap-3"><CheckCircle2 className="text-emerald-400 mt-0.5" size={20} /> Transparent BOM pricing breakdown.</li>
-            <li className="flex items-start gap-3"><CheckCircle2 className="text-emerald-400 mt-0.5" size={20} /> Auto-calculated state tariffs & net-metering ROI.</li>
+            <li className="flex items-start gap-3"><CheckCircle2 className="text-emerald-400 mt-0.5" size={20} /> Data-driven feasibility based on usage, location, and roof inputs.</li>
+            <li className="flex items-start gap-3"><CheckCircle2 className="text-emerald-400 mt-0.5" size={20} /> Clear cost, savings, payback, and 25-year projection logic.</li>
+            <li className="flex items-start gap-3"><CheckCircle2 className="text-emerald-400 mt-0.5" size={20} /> MNRE-aligned subsidy estimates with state tariff and net-metering context.</li>
           </ul>
         </div>
       </div>
@@ -261,8 +241,6 @@ function SolarIntelligenceSection({
 }: {
   navigateProtected: (path: string) => void;
 }) {
-  const router = useRouter()
-
   return (
     <section 
   id="intelligence"
@@ -285,7 +263,8 @@ function SolarIntelligenceSection({
         <div className="grid md:grid-cols-2 gap-12 lg:gap-16 items-center">
           <div className="relative h-[380px] md:h-[420px] rounded-3xl overflow-hidden border border-white/10">
             <img
-              src="/images/service1.jpg"
+              src={SERVICE_BY_ID.service1.image}
+              alt={SERVICE_BY_ID.service1.imageAlt}
               className="absolute inset-0 w-full h-full object-cover opacity-100"
             />
             <div className="absolute inset-0 bg-black/30" />
@@ -297,15 +276,13 @@ function SolarIntelligenceSection({
             </h3>
 
             <p className="text-zinc-400 text-lg leading-relaxed mb-8">
-              The Payback Pulse is the ultimate mood ring for a home’s energy bill. 
-              By dropping in a location or tossing a digital copy of an electricity bill the platform's way, 
-              the system crunches the numbers in the background to see how a specific roof handles the sun.
-              The AI then steps in to deliver a straight-talk verdict on whether going solar actually makes sense for the user’s wallet.
-              It cuts through the technical noise to show exactly how much green stays in the bank, turning complex feasibility stats into a clear, no-nonsense "go" or "no-go" for the project.
+              The Payback Pulse turns a messy electricity bill into a clear solar decision.
+              Add your location, usage, or bill details, and Zenith models system size, generation, monthly savings, and payback using tariff-aware financial logic.
+              Instead of vague promises, you get a grounded answer: how fast solar pays back, how much it can save, and whether the numbers actually work for your roof.
             </p>
 
             <button
-              onClick={() => navigateProtected("/service1")}
+              onClick={() => navigateProtected(SERVICE_BY_ID.service1.href)}
               className="px-8 py-4 bg-emerald-500 text-black font-bold uppercase tracking-widest rounded-xl hover:bg-emerald-400 hover:text-black transition-all duration-200"
             >
               Analyze Now
@@ -313,41 +290,43 @@ function SolarIntelligenceSection({
           </div>
         </div>
 
-        {/* 2 — FORECAST */}
+        {/* 2 — SUBSIDY */}
         <div className="grid md:grid-cols-2 gap-12 lg:gap-16 items-center">
           <div className="order-2 md:order-1">
             <h3 className="text-3xl md:text-4xl font-black mb-6 uppercase">
-              The 20-Year Vision
+              The Subsidy Scout
             </h3>
 
             <p className="text-zinc-400 text-lg leading-relaxed mb-8">
-            The 20-Year Vision is like having a crystal ball for a home's financial future.
-            Instead of guessing how the years ahead will play out, the system runs high-tech simulations to see how the solar setup handles everything from rising energy prices to those golden tax perks. 
-            Once the engine finishes the heavy lifting, the AI steps in to translate the complex long-term data into a simple, easy-to-read map of how the investment grows and pays off over two decades. It’s all about visualizing the long-game win, turning complicated cash-flow projections into a clear, stress-free strategy for the future.
+              The Subsidy Scout makes government solar support easier to understand.
+              Zenith checks your inputs against PM Surya Ghar and MNRE-aligned subsidy logic, estimates the likely benefit, and shows how it changes your net installation cost.
+              No hunting through scattered rules; just a clearer path from eligibility to real savings.
             </p>
 
             <button
-              onClick={() => navigateProtected("/service2")}
+              onClick={() => navigateProtected(SERVICE_BY_ID.service2.href)}
               className="px-8 py-4 bg-emerald-500 text-black font-bold uppercase tracking-widest rounded-xl hover:bg-emerald-400 hover:text-black transition-all duration-200"
             >
-              View Projection
+              Check Eligibility
             </button>
           </div>
 
           <div className="relative h-[380px] md:h-[420px] rounded-3xl overflow-hidden border border-white/10 order-1 md:order-2">
             <img
-              src="/images/service2.jpg"
+              src={SERVICE_BY_ID.service2.image}
+              alt={SERVICE_BY_ID.service2.imageAlt}
               className="absolute inset-0 w-full h-full object-cover opacity-100"
             />
             <div className="absolute inset-0 bg-black/30" />
           </div>
         </div>
 
-        {/* 3 — SUBSIDY */}
+        {/* 3 — FORECAST */}
         <div className="grid md:grid-cols-2 gap-12 lg:gap-16 items-center">
           <div className="relative h-[380px] md:h-[420px] rounded-3xl overflow-hidden border border-white/10">
             <img
-              src="/images/service3.jpg"
+              src={SERVICE_BY_ID.service3.image}
+              alt={SERVICE_BY_ID.service3.imageAlt}
               className="absolute inset-0 w-full h-full object-cover opacity-100"
             />
             <div className="absolute inset-0 bg-black/30" />
@@ -355,23 +334,20 @@ function SolarIntelligenceSection({
 
           <div>
             <h3 className="text-3xl md:text-4xl font-black mb-6 uppercase">
-              The Subsidy Scout
+              The 20-Year Vision
             </h3>
 
             <p className="text-zinc-400 text-lg leading-relaxed mb-8">
-              The Subsidy Scout serves as a personal guide through the maze of Indian government solar incentives.
-              Instead of getting bogged down in confusing paperwork, the system automatically checks a user’s 
-              details against schemes like the PM Surya Ghar to see if they qualify for a boost. 
-              Once the eligibility check is complete, the AI explains exactly what is on the table, 
-              summarizing how these incentives shrink the total installation price and shorten the path to savings.
-               It’s the easiest way to ensure no government benefits are left on the table.
+            The 20-Year Vision shows what rooftop solar looks like beyond the first quote.
+            Zenith projects long-term savings across rising electricity prices, system performance, maintenance assumptions, and cash flow over time.
+            It turns decades of solar economics into a clear view of payback, returns, and the financial upside of owning your own power.
             </p>
 
             <button
-              onClick={() => navigateProtected("/service3")}
+              onClick={() => navigateProtected(SERVICE_BY_ID.service3.href)}
               className="px-8 py-4 bg-emerald-500 text-black font-bold uppercase tracking-widest rounded-xl hover:bg-emerald-400 hover:text-black transition-all duration-200"
             >
-              Check Eligibility
+              View Projection
             </button>
           </div>
         </div>
@@ -384,17 +360,14 @@ function SolarIntelligenceSection({
             </h3>
 
             <p className="text-zinc-400 text-lg leading-relaxed mb-8">
-              The Photon Hunter turns roof analysis into a futuristic virtual tour.
-               By simply uploading a quick video of the roof, the system’s backend analyzes the orientation, 
-               shading, and usable area to see where the light hits best. The AI then explains this visual data,
-                generating a clear summary of the potential energy production and where the panels should actually live.
-                 It serves as a digital dress rehearsal, letting users see the perfect setup and energy potential 
-                 before a single technician even grabs a ladder.
+              The Photon Hunter gives every rooftop a sharper solar read.
+              Upload a quick roof video, and Zenith studies visible area, shading, orientation, and layout constraints to spot where panels have the strongest potential.
+              It turns a simple rooftop scan into a practical preview of fit, generation capacity, and what deserves a closer site visit.
 
             </p>
 
             <button
-              onClick={() => navigateProtected("/service4")}
+              onClick={() => navigateProtected(SERVICE_BY_ID.service4.href)}
               className="px-8 py-4 bg-emerald-500 text-black font-bold uppercase tracking-widest rounded-xl hover:bg-emerald-400 hover:text-black transition-all duration-200"
             >
               Analyze Rooftop
@@ -403,7 +376,8 @@ function SolarIntelligenceSection({
 
           <div className="relative h-[380px] md:h-[420px] rounded-3xl overflow-hidden border border-white/10 order-1 md:order-2">
             <img
-              src="/images/service4.jpg"
+              src={SERVICE_BY_ID.service4.image}
+              alt={SERVICE_BY_ID.service4.imageAlt}
               className="absolute inset-0 w-full h-full object-cover opacity-100"
             />
             <div className="absolute inset-0 bg-black/30" />
@@ -414,7 +388,8 @@ function SolarIntelligenceSection({
         <div className="grid md:grid-cols-2 gap-12 lg:gap-16 items-center">
           <div className="relative h-[380px] md:h-[420px] rounded-3xl overflow-hidden border border-white/10">
             <img
-              src="/images/service5.jpg"
+              src={SERVICE_BY_ID.service5.image}
+              alt={SERVICE_BY_ID.service5.imageAlt}
               className="absolute inset-0 w-full h-full object-cover opacity-100"
             />
             <div className="absolute inset-0 bg-black/30" />
@@ -426,14 +401,13 @@ function SolarIntelligenceSection({
             </h3>
 
             <p className="text-zinc-400 text-lg leading-relaxed mb-8">
-              The Guardian Grid transforms individual solar setups into a synchronized powerhouse of community resilience.
-              By applying advanced linear programming, the system analyzes real-time energy production across multiple units to determine the most efficient way to share surplus power.
-              It doesn't just track data; it orchestrates a peer-to-peer energy exchange that prioritizes stability and cost-effectiveness for every participant.
-              Acting as an invisible conductor, The Guardian Grid ensures that no watt goes to waste, automatically rebalancing the flow to protect the community from outages while maximizing the collective return on every photon captured.
+              The Grid Guardian brings order to shared solar energy.
+              Zenith models production, demand, and surplus power across a simulated community microgrid, then uses optimization logic to identify more efficient ways to allocate energy.
+              It explores how shared solar systems could reduce waste, improve local resilience, and get more value from every unit generated.
             </p>
 
             <button
-              onClick={() => navigateProtected("/service5")}
+              onClick={() => navigateProtected(SERVICE_BY_ID.service5.href)}
               className="px-8 py-4 bg-emerald-500 text-black font-bold uppercase tracking-widest rounded-xl hover:bg-emerald-400 hover:text-black transition-all duration-200"
             >
               Optimize Grid
@@ -485,18 +459,32 @@ function InteractivePreviewSection() {
           </div>
 
           <h2 className="text-3xl md:text-5xl font-bold mb-4">A Dashboard built for clarity.</h2>
-          <p className="text-gray-400">Complex solar math, beautifully simplified.</p>
+          <p className="text-gray-400 max-w-3xl mx-auto">A sample feasibility snapshot showing how Zenith translates bill, roof, tariff, and subsidy inputs into clear solar decisions.</p>
         </div>
 
         <div className="w-full border border-white/10 rounded-2xl overflow-hidden bg-[#030303] shadow-2xl">
-          <div className="flex border-b border-white/5 bg-[#0a0a0a]">
-            <div className="px-6 py-4 border-b-2 border-emerald-500 text-emerald-400 font-medium text-sm">Overview</div>
-            <div className="px-6 py-4 text-gray-500 text-sm font-medium">Financials</div>
-            <div className="px-6 py-4 text-gray-500 text-sm font-medium">System Design</div>
+          <div className="flex border-b border-white/5 bg-[#0a0a0a] select-none">
+            <div className="px-6 py-4 text-emerald-400 font-medium text-sm cursor-default">Overview</div>
+            <div className="px-6 py-4 text-gray-500 text-sm font-medium cursor-default">Financials</div>
+            <div className="px-6 py-4 text-gray-500 text-sm font-medium cursor-default">System Design</div>
           </div>
 
           <div className="p-8 grid md:grid-cols-3 gap-8">
             <div className="col-span-2 space-y-8">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                {[
+                  { l: "Location", v: "Bengaluru" },
+                  { l: "Monthly Bill", v: "₹5,500" },
+                  { l: "Roof Area", v: "520 sq ft" },
+                  { l: "Subsidy", v: "PM Surya Ghar est." },
+                ].map((input, i) => (
+                  <div key={i} className="bg-white/[0.03] border border-white/5 p-4 rounded-xl">
+                    <div className="text-xs text-gray-500 mb-2">{input.l}</div>
+                    <div className="text-sm font-semibold text-gray-200">{input.v}</div>
+                  </div>
+                ))}
+              </div>
+
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 {[
                   { l: "System Size", v: "5.4 kW", i: <Zap size={16} className="text-amber-400" /> },
@@ -512,7 +500,7 @@ function InteractivePreviewSection() {
               </div>
 
               <div className="bg-white/5 border border-white/5 rounded-xl p-6 h-64 flex flex-col justify-end gap-2 relative">
-                <div className="absolute top-6 left-6 text-sm font-medium text-gray-400">25-Year Cash Flow</div>
+                <div className="absolute top-6 left-6 text-sm font-medium text-gray-400">25-Year Savings Projection</div>
                 <div className="flex items-end gap-2 h-32">
                   {[10, 20, 30, -40, -50, 60, 70, 80, 90, 100].map((h, i) => (
                     <div key={i} className={`flex-1 rounded-t-sm transition-all duration-1000 ${h < 0 ? 'bg-red-500/50' : 'bg-emerald-500'}`} style={{ height: `${Math.abs(h)}%` }} />
@@ -529,7 +517,10 @@ function InteractivePreviewSection() {
                 <div className="flex justify-between text-sm border-b border-white/10 pb-2"><span className="text-gray-400">Monthly Bill Post-Solar</span><span className="text-emerald-400">₹320</span></div>
                 <div className="flex justify-between text-sm border-b border-white/10 pb-2"><span className="text-gray-400">Lifetime Savings</span><span className="font-bold">₹15.4L</span></div>
               </div>
-              <button className="w-full mt-8 bg-emerald-500 text-black py-3 rounded-lg font-bold hover:bg-emerald-400 transition">Export PDF</button>
+              <p className="mt-6 text-sm leading-relaxed text-gray-300">
+                Zenith estimates this setup could recover its net cost in 3.2 years, mainly through monthly bill reduction and subsidy-adjusted upfront cost.
+              </p>
+              <button className="w-full mt-8 bg-emerald-500 text-black py-3 rounded-lg font-bold hover:bg-emerald-400 transition">PDF Export Preview</button>
             </div>
           </div>
         </div>
@@ -542,8 +533,8 @@ function TestimonialsSection() {
   return (
     <section className="w-full max-w-[84rem] mx-auto px-16 lg:px-20 py-20" id="testimonials">
       <div className="text-center mb-14">
-        <h2 className="text-3xl md:text-4xl font-bold mb-4">Trusted by India's Transition</h2>
-        <p className="text-gray-400">From homeowners to top-tier EPCs.</p>
+        <h2 className="text-3xl md:text-4xl font-bold mb-4">Early Feedback on Zenith</h2>
+        <p className="text-gray-400">Perspectives from homeowners, energy professionals, and installer workflows.</p>
       </div>
 
       <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-6">
@@ -553,7 +544,7 @@ function TestimonialsSection() {
               <div className="flex gap-1 mb-4">
                 {[...Array(5)].map((_, j) => <Star key={j} size={16} className="fill-amber-400 text-amber-400" />)}
               </div>
-              <p className="text-gray-300 leading-relaxed text-sm mb-6">"{t.text}"</p>
+              <p className="text-gray-300 leading-relaxed text-sm mb-6">&quot;{t.text}&quot;</p>
             </div>
             <div>
               <p className="font-bold text-white">{t.name}</p>
@@ -576,7 +567,7 @@ function PricingSection({
       <div className="text-center mb-14">
         <h2 className="text-3xl md:text-4xl font-bold mb-4">Built for Real Solar Decisions.</h2>
         <p className="text-gray-400">
-          Whether you're installing on your own roof or closing rooftop deals.
+          Starting with homeowner feasibility today, with installer workflows designed as the next layer.
         </p>
       </div>
 
@@ -594,7 +585,7 @@ function PricingSection({
           </p>
 
           <div className="text-5xl font-black mb-4">
-            ₹0 <span className="text-lg text-gray-500 font-normal">/forever</span>
+            ₹0 <span className="text-lg text-gray-500 font-normal">/prototype</span>
           </div>
 
           <p className="text-xs text-gray-500 mb-6">
@@ -621,7 +612,7 @@ function PricingSection({
           </ul>
 
           <button
-            onClick={() => navigateProtected("/service1")}
+            onClick={() => navigateProtected(SERVICE_BY_ID.service1.href)}
             className="w-full py-4 rounded-xl border border-white/20 hover:bg-white/5 transition font-semibold"
           >
             Analyze My Roof
@@ -633,7 +624,7 @@ function PricingSection({
         <div className="bg-gradient-to-b from-emerald-900/40 to-[#0a0a0a] border border-emerald-500/50 p-10 rounded-3xl relative">
 
           <div className="absolute top-0 right-10 transform -translate-y-1/2 bg-emerald-500 text-black text-xs font-bold px-3 py-1 rounded-full uppercase tracking-wider">
-            Most Popular
+            Future Layer
           </div>
 
           <h3 className="text-2xl font-bold mb-2 text-white">
@@ -645,11 +636,11 @@ function PricingSection({
           </p>
 
           <div className="text-5xl font-black mb-4">
-            ₹2,499 <span className="text-lg text-gray-500 font-normal">/month</span>
+            Planned <span className="text-lg text-gray-500 font-normal">/pilot</span>
           </div>
 
           <p className="text-xs text-gray-500 mb-6">
-            14-day free trial. Cancel anytime.
+            Planned for installer and EPC workflows.
           </p>
 
           <ul className="space-y-4 mb-10 text-sm text-gray-300">
@@ -676,10 +667,10 @@ function PricingSection({
           </ul>
 
           <button
-            onClick={() => window.location.href = "/pricing"}
-            className="w-full py-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black transition font-bold shadow-[0_0_20px_rgba(52,211,105,0.3)]"
+            disabled
+            className="w-full py-4 rounded-xl bg-emerald-500 text-black transition font-bold shadow-[0_0_20px_rgba(52,211,105,0.3)] cursor-default"
           >
-            Activate Pro Suite
+            View Roadmap
           </button>
         </div>
 
@@ -744,7 +735,7 @@ function BottomCTA({
           </p>
 
           <button
-              onClick={() => navigateProtected("/service1")}
+              onClick={() => navigateProtected(SERVICE_BY_ID.service1.href)}
             className="bg-white text-black px-10 py-5 rounded-full font-extrabold text-lg hover:scale-105 transition-transform shadow-[0_20px_40px_rgba(0,0,0,0.3)] flex items-center gap-3 mx-auto"
           >
             Start Free Analysis <Zap size={20} className="fill-black" />

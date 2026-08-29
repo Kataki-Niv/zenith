@@ -1,4 +1,6 @@
 "use client";
+
+/* eslint-disable react-hooks/refs, react-hooks/immutability, react-hooks/purity, react-hooks/preserve-manual-memoization, react-hooks/set-state-in-effect */
 /**
  * ============================================================
  * Solar Decision Support System — Cinematic 3D Visualization
@@ -223,9 +225,21 @@ interface SolarDecisionSupportProps {
   starsCount?: number;
   panelTilt?: number;     // panel tilt from horizontal (degrees)
   panelAzimuth?: number;  // panel facing direction (degrees from North)
+  layoutConfig?: PanelLayoutConfig | null;
+  layoutGenerated?: boolean;
+  officialPanelCount?: number;
+  systemCapacityKW?: number;
   telemetry?: TelemetryConfig;
   latitude?: number;
   season?: Season;
+}
+
+interface PanelLayoutConfig {
+  columns:number;
+  xStep:number;
+  zStep:number;
+  startX:number;
+  startZ:number;
 }
 
 /** Particle system configuration per weather type */
@@ -415,13 +429,18 @@ const formatTime = (hour: number): string => {
 };
 
 /** Compute world-space position [x, y, z] for panel at `index` */
-const panelPosition = (index: number): [number, number, number] => {
-  const col = index % PANEL_COLUMNS;
-  const row = Math.floor(index / PANEL_COLUMNS);
+const panelPosition = (index: number, layout?: PanelLayoutConfig | null): [number, number, number] => {
+  const columns = layout?.columns ?? PANEL_COLUMNS;
+  const xStep = layout?.xStep ?? PANEL_X_STEP;
+  const zStep = layout?.zStep ?? PANEL_Z_STEP;
+  const startX = layout?.startX ?? PANEL_START_X;
+  const startZ = layout?.startZ ?? PANEL_START_Z;
+  const col = index % columns;
+  const row = Math.floor(index / columns);
   return [
-    PANEL_START_X + col * PANEL_X_STEP,
+    startX + col * xStep,
     PANEL_BASE_Y,
-    PANEL_START_Z + row * PANEL_Z_STEP,
+    startZ + row * zStep,
   ];
 };
 
@@ -1371,10 +1390,133 @@ function PanelGrid({
 
 // ── 6.9 Inspector ─────────────────────────────────────────────────────────
 /**
- * 3D-anchored inspector card that appears above a selected panel.
- * Closeable via prop — Escape key handling is in the parent component.
- * Accessibility: role="dialog", aria-modal, focus trap managed by parent.
+ * Visual-only highlight derived from the official Photon Hunter panel layout.
  */
+const GeneratedLayoutEffects = memo(function GeneratedLayoutEffects({
+  panels,
+  active,
+  officialPanelCount,
+  systemCapacityKW,
+}: {
+  panels: WorkingPanel[];
+  active: boolean;
+  officialPanelCount?: number;
+  systemCapacityKW?: number;
+}) {
+  const groupRef = useRef<THREE.Group>(null);
+  const glowRef = useRef<THREE.MeshBasicMaterial>(null);
+  const pulseLightRef = useRef<THREE.PointLight>(null);
+
+  const bounds = useMemo(() => {
+    if (panels.length === 0) return null;
+    const xs = panels.map((panel) => panel.position[0]);
+    const zs = panels.map((panel) => panel.position[2]);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minZ = Math.min(...zs);
+    const maxZ = Math.max(...zs);
+    return {
+      centerX: (minX + maxX) / 2,
+      centerZ: (minZ + maxZ) / 2,
+      width: Math.max(2.2, maxX - minX + PANEL_WIDTH + 0.9),
+      depth: Math.max(2.8, maxZ - minZ + PANEL_DEPTH + 0.9),
+    };
+  }, [panels]);
+
+  useFrame(({ clock }) => {
+    if (!active || !groupRef.current || !glowRef.current) return;
+    const t = clock.getElapsedTime();
+    groupRef.current.position.y = PANEL_BASE_Y + 0.028 + Math.sin(t * 1.8) * 0.01;
+    glowRef.current.opacity = 0.08 + Math.sin(t * 2.4) * 0.025;
+    if (pulseLightRef.current) {
+      pulseLightRef.current.intensity = 0.35 + Math.sin(t * 2.2) * 0.16;
+    }
+  });
+
+  if (!active || !bounds) return null;
+
+  const halfW = bounds.width / 2;
+  const halfD = bounds.depth / 2;
+  const outlinePoints: [number, number, number][] = [
+    [-halfW, 0.01, -halfD],
+    [halfW, 0.01, -halfD],
+    [halfW, 0.01, halfD],
+    [-halfW, 0.01, halfD],
+    [-halfW, 0.01, -halfD],
+  ];
+
+  return (
+    <group ref={groupRef} position={[bounds.centerX, PANEL_BASE_Y + 0.028, bounds.centerZ]}>
+      <pointLight ref={pulseLightRef} color="#5eead4" intensity={0.35} distance={5.5} decay={2} position={[0, 0.7, 0]} />
+      <mesh rotation={[-Math.PI / 2, 0, 0]}>
+        <planeGeometry args={[bounds.width, bounds.depth]} />
+        <meshBasicMaterial
+          ref={glowRef}
+          color="#00d4aa"
+          transparent
+          opacity={0.08}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+        />
+      </mesh>
+      <DreiLine
+        points={outlinePoints}
+        color="#5eead4"
+        lineWidth={1.5}
+        transparent
+        opacity={0.62}
+      />
+      {panels.slice(0, 16).map((panel, index) => (
+        <mesh
+          key={`layout-spark-${panel.id}`}
+          position={[
+            panel.position[0] - bounds.centerX,
+            0.12 + (index % 3) * 0.025,
+            panel.position[2] - bounds.centerZ,
+          ]}
+        >
+          <sphereGeometry args={[0.035, 10, 10]} />
+          <meshBasicMaterial
+            color={index % 2 === 0 ? "#fde68a" : "#67e8f9"}
+            transparent
+            opacity={0.58}
+            depthWrite={false}
+            blending={THREE.AdditiveBlending}
+          />
+        </mesh>
+      ))}
+      <Html position={[0, 0.9, -halfD - 0.45]} center distanceFactor={8}>
+        <div
+          style={{
+            minWidth: 170,
+            padding: "8px 12px",
+            borderRadius: 8,
+            border: "1px solid rgba(94,234,212,0.36)",
+            background: "rgba(3,10,24,0.74)",
+            boxShadow: "0 0 28px rgba(0,212,170,0.16)",
+            color: "#e2e8f0",
+            fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, sans-serif",
+            fontSize: 11,
+            lineHeight: 1.45,
+            pointerEvents: "none",
+            textAlign: "center",
+            backdropFilter: "blur(10px)",
+          }}
+        >
+          <div style={{fontSize: 10, color: "#5eead4", fontWeight: 800, letterSpacing: "0.08em", textTransform: "uppercase"}}>
+            Generated Layout
+          </div>
+          <div style={{fontWeight: 800, marginTop: 2}}>
+            {(officialPanelCount ?? panels.length).toLocaleString("en-IN")} modules
+            {typeof systemCapacityKW === "number" ? ` | ${systemCapacityKW.toFixed(1)} kW` : ""}
+          </div>
+        </div>
+      </Html>
+    </group>
+  );
+});
+
+/** 3D-anchored inspector card that appears above a selected panel. */
 function Inspector({
   panel,
   runtime,
@@ -1956,11 +2098,17 @@ function CameraController({
     <OrbitControls
       ref={controlsRef}
       enablePan={false}
+      enableZoom
       enableDamping
       dampingFactor={0.06}
       minDistance={2.5}
       maxDistance={26}
       maxPolarAngle={Math.PI / 2.1}
+      mouseButtons={{
+        LEFT: THREE.MOUSE.ROTATE,
+        MIDDLE: undefined,
+        RIGHT: undefined,
+      }}
     />
   );
 }
@@ -1995,6 +2143,9 @@ interface SceneContentProps {
   panelAzimuth: number;
   selectedIndex: number | null;
   cameraPreset: CameraPreset | null;
+  layoutGenerated: boolean;
+  officialPanelCount?: number;
+  systemCapacityKW?: number;
   batteryState: BatteryState;
   totalKw: number;
   onSelect: (index: number) => void;
@@ -2007,6 +2158,7 @@ function SceneContent({
   showLabels, showSunPath, showEnergyFlow, showBattery,
   showWind, showGround, showCabling, showBloom,
   panelTilt, panelAzimuth, selectedIndex, cameraPreset,
+  layoutGenerated, officialPanelCount, systemCapacityKW,
   batteryState, totalKw,
   onSelect, onCameraDone,
 }: SceneContentProps) {
@@ -2103,6 +2255,12 @@ function SceneContent({
         showLabels={showLabels}
         onSelect={onSelect}
       />
+      <GeneratedLayoutEffects
+        panels={panels}
+        active={layoutGenerated}
+        officialPanelCount={officialPanelCount}
+        systemCapacityKW={systemCapacityKW}
+      />
 
       {/* ── Panel inspector ── */}
       {selectedIndex !== null && (
@@ -2114,14 +2272,14 @@ function SceneContent({
       )}
 
       {/* ── BOS equipment ── */}
-      <InverterBox />
-      {showBattery && <BatteryNode state={batteryState} />}
-      <GridPylon />
-      <HouseDiorama nightMode={nightMode} />
+      {false && <InverterBox />}
+      {false && showBattery && <BatteryNode state={batteryState} />}
+      {false && <GridPylon />}
+      {false && <HouseDiorama nightMode={nightMode} />}
       <WindTurbine visible={showWind} />
 
       {/* ── Energy cables ── */}
-      {showCabling && (
+      {false && showCabling && (
         <>
           <EnergyFlowSystem
             panels={panels}
@@ -3248,6 +3406,10 @@ export default function SolarDecisionSupport({
   starsCount = 4800,
   panelTilt  = 18,
   panelAzimuth = 180,
+  layoutConfig = null,
+  layoutGenerated = false,
+  officialPanelCount,
+  systemCapacityKW,
   telemetry,
   latitude: initLatitude = 35,
   season:   initSeason   = "Summer",
@@ -3265,17 +3427,17 @@ export default function SolarDecisionSupport({
   );
 
   // ── View & visual state ──────────────────────────────────────────────────
-  const [viewMode,       setViewMode]       = useState<ViewMode>("heatmap");
-  const [showLabels,     setShowLabels]      = useState(true);
+  const [viewMode,       setViewMode]       = useState<ViewMode>("normal");
+  const [showLabels,     setShowLabels]      = useState(false);
   const [showSunPath,    setShowSunPath]     = useState(true);
-  const [showEnergyFlow, setShowEnergyFlow]  = useState(true);
-  const [showBattery,    setShowBattery]     = useState(true);
-  const [showWind,       setShowWind]        = useState(true);
+  const [showEnergyFlow, setShowEnergyFlow]  = useState(false);
+  const [showBattery,    setShowBattery]     = useState(false);
+  const [showWind,       setShowWind]        = useState(false);
   const [showGround,     setShowGround]      = useState(true);
-  const [showCabling,    setShowCabling]     = useState(true);
+  const [showCabling,    setShowCabling]     = useState(false);
   const [showBloom,      setShowBloom]       = useState(true);
   const [nightMode,      setNightMode]       = useState(true);
-  const [showFlowCard,   setShowFlowCard]    = useState(true);
+  const [showFlowCard,   setShowFlowCard]    = useState(false);
 
   // ── Environment state ────────────────────────────────────────────────────
   const [weather,    setWeather]    = useState<WeatherType>("clear");
@@ -3326,6 +3488,14 @@ export default function SolarDecisionSupport({
   }, []);
 
   // ── Derived solar angles ─────────────────────────────────────────────────
+  useEffect(() => {
+    if (!layoutGenerated || !layoutConfig || sourcePanels.length === 0) return;
+    setCameraPreset({
+      position: [0, 5.4, 7.4],
+      target: [0, 0.32, 0],
+    });
+  }, [layoutConfig, layoutGenerated, sourcePanels.length]);
+
   const angles = useMemo(
     () =>
       isManualSun
@@ -3344,13 +3514,13 @@ export default function SolarDecisionSupport({
       sourcePanels.map((p, i) => ({
         ...p,
         index:       i,
-        row:         Math.floor(i / PANEL_COLUMNS),
-        col:         i % PANEL_COLUMNS,
+        row:         Math.floor(i / (layoutConfig?.columns ?? PANEL_COLUMNS)),
+        col:         i % (layoutConfig?.columns ?? PANEL_COLUMNS),
         enabled:     normalizedEnabled[i],
-        stringIndex: Math.floor(i / PANEL_COLUMNS),
-        position:    panelPosition(i),
+        stringIndex: Math.floor(i / (layoutConfig?.columns ?? PANEL_COLUMNS)),
+        position:    panelPosition(i, layoutConfig),
       })),
-    [normalizedEnabled, sourcePanels]
+    [layoutConfig, normalizedEnabled, sourcePanels]
   );
 
   // ── Per-panel runtime simulation ─────────────────────────────────────────
@@ -3463,12 +3633,12 @@ export default function SolarDecisionSupport({
 
   // ── Keyboard shortcuts ───────────────────────────────────────────────────
   useKeyboardShortcuts({
-    onPreset1:   () => handlePreset("overview"),
-    onPreset2:   () => handlePreset("closeup"),
-    onPreset3:   () => handlePreset("aerial"),
-    onPlayPause: handlePlayPause,
-    onSnapshot:  () => takeSnapshot(sceneRef.current),
-    onExportCsv: () => exportCsv(panels, runtime, year),
+    onPreset1:   undefined,
+    onPreset2:   undefined,
+    onPreset3:   undefined,
+    onPlayPause: undefined,
+    onSnapshot:  undefined,
+    onExportCsv: undefined,
     onEscape:    () => {
       if (openModal !== null) { setOpenModal(null); return; }
       if (selectedIndex !== null) { setSelectedIndex(null); }
@@ -3531,11 +3701,14 @@ export default function SolarDecisionSupport({
             showBloom={showBloom}
             panelTilt={effectiveTilt}
             panelAzimuth={effectiveAzimuth}
-            selectedIndex={selectedIndex}
+            selectedIndex={null}
             cameraPreset={cameraPreset}
+            layoutGenerated={layoutGenerated}
+            officialPanelCount={officialPanelCount}
+            systemCapacityKW={systemCapacityKW}
             batteryState={batteryState}
             totalKw={totalKw}
-            onSelect={(i) => setSelectedIndex((prev) => i < 0 ? null : prev === i ? null : i)}
+            onSelect={() => {}}
             onCameraDone={() => { setCameraPreset(null); }}
           />
         </Suspense>
@@ -3545,7 +3718,7 @@ export default function SolarDecisionSupport({
 
       {/* Control panel (hidden when modal open) */}
       <AnimatePresence>
-        {!anyModalOpen && (
+        {false && !anyModalOpen && (
           <ControlPanel
             totalKw={totalKw}
             peakKw={peakKw}
@@ -3585,7 +3758,7 @@ export default function SolarDecisionSupport({
       </AnimatePresence>
 
       {/* Flow card (bottom-right / left when compact) */}
-      {!anyModalOpen && (
+      {false && !anyModalOpen && (
         <>
           <FlowCard
             visible={showFlowCard}
@@ -3616,13 +3789,13 @@ export default function SolarDecisionSupport({
 
       {/* View mode legend */}
       <AnimatePresence>
-        {!anyModalOpen && viewMode !== "normal" && (
+        {false && !anyModalOpen && viewMode !== "normal" && (
           <ViewModeLegend viewMode={viewMode} />
         )}
       </AnimatePresence>
 
       {/* Hint text — bottom-left */}
-      {!anyModalOpen && (
+      {false && !anyModalOpen && (
         <div style={{
           position:      "absolute",
           left:          14,
@@ -3641,7 +3814,7 @@ export default function SolarDecisionSupport({
 
       {/* ── Modals (AnimatePresence for smooth transitions) ── */}
       <AnimatePresence>
-        {openModal === "analytics" && (
+        {false && openModal === "analytics" && (
           <AnalyticsModal
             key="analytics"
             peakKw={peakKw}
@@ -3653,7 +3826,7 @@ export default function SolarDecisionSupport({
           />
         )}
 
-        {openModal === "roi" && (
+        {false && openModal === "roi" && (
           <RoiModal
             key="roi"
             peakKw={peakKw}
@@ -3662,7 +3835,7 @@ export default function SolarDecisionSupport({
           />
         )}
 
-        {openModal === "forecast" && (
+        {false && openModal === "forecast" && (
           <ForecastModal
             key="forecast"
             forecast={forecast}
@@ -3672,7 +3845,7 @@ export default function SolarDecisionSupport({
           />
         )}
 
-        {openModal === "config" && (
+        {false && openModal === "config" && (
           <ConfigModal
             key="config"
             panels={panels}
@@ -3697,7 +3870,7 @@ export default function SolarDecisionSupport({
           />
         )}
 
-        {openModal === "settings" && (
+        {false && openModal === "settings" && (
           <SettingsModal
             key="settings"
             roofType={roofType}
@@ -23176,7 +23349,7 @@ class FaultDetector {
     time:     number,
   ): GridFault[] {
     const faults: GridFault[] = []
-    let faultId = `F_${Math.floor(time)}_`
+    const faultId = `F_${Math.floor(time)}_`
 
     // ── Overvoltage / undervoltage faults ────────────────────────────────────
     for (const nd of network.getAllNodes()) {
@@ -23743,8 +23916,8 @@ function useGridPhysicsEngine(opts: {
   // Update generation/load on network nodes each tick
   const updateNetworkLoads = useCallback((simTime: number) => {
     const loadFactor = getLoadProfileFactor(hour)
-    let totalSolarMW = solarOutputMW
-    let totalLoadMW  = cityLoadMW * loadFactor
+    const totalSolarMW = solarOutputMW
+    const totalLoadMW  = cityLoadMW * loadFactor
 
     // Distribute solar to PV buses proportionally
     const pvNodes = network.getAllNodes().filter((n) => n.type === "pv_bus" || n.type === "prosumer")

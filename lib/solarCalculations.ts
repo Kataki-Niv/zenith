@@ -1,4 +1,4 @@
-// Zenith — Service 1 solar calculations
+// Zenith - Payback Pulse solar calculations
 
 export type SolarCalculationInput = {
   monthlyBill: number;
@@ -17,6 +17,9 @@ export type SolarCalculationResult = {
   lifetimeProfit: number;
   feasibilityScore: number;
   solarProductionPerKWDay: number;
+  monthlyUsageKWh: number;
+  annualConsumptionKWh: number;
+  tariffPerKWh: number;
 };
 
 export function calculateSolarBenefits(
@@ -55,16 +58,15 @@ export function calculateSolarBenefits(
   /* -------------------------
      4. System sizing
   -------------------------- */
-  const rawSystemSizeKW = dailyKWh / productionPerKW;
-  const bufferedSystemSizeKW =
-    rawSystemSizeKW * 1.15;
+  const targetDailyKWh = dailyKWh * offsetFactor;
+  const rawSystemSizeKW = targetDailyKWh / productionPerKW;
 
   /* -------------------------
      5. Panel sizing
   -------------------------- */
   const PANEL_SIZE_KW = 0.55;
   const numberOfPanels = Math.ceil(
-    bufferedSystemSizeKW / PANEL_SIZE_KW
+    rawSystemSizeKW / PANEL_SIZE_KW
   );
   const systemSizeKW = numberOfPanels * PANEL_SIZE_KW;
 
@@ -85,8 +87,17 @@ export function calculateSolarBenefits(
   /* -------------------------
      7. Annual savings
   -------------------------- */
+  const targetAnnualOffsetKWh =
+    monthlyKWh * 12 * offsetFactor;
+
+  const estimatedAnnualProductionKWh =
+    systemSizeKW * productionPerKW * 365;
+
+  const usableAnnualSolarKWh =
+    Math.min(estimatedAnnualProductionKWh, targetAnnualOffsetKWh);
+
   const grossAnnualSavings =
-    monthlyBill * 12 * offsetFactor;
+    usableAnnualSolarKWh * tariffPerKWh;
 
   const annualMaintenanceCost =
     installationCost * 0.01;
@@ -102,18 +113,43 @@ export function calculateSolarBenefits(
 
   /* -------------------------
      9. Lifetime profit
-     (average degradation)
+     (year-by-year projection)
   -------------------------- */
   const SYSTEM_LIFETIME_YEARS = 25;
-  const DEGRADATION_FACTOR = 0.9;
+  const TARIFF_ESCALATION_RATE = 0.03;
+  const PANEL_DEGRADATION_RATE = 0.005;
+  const MAINTENANCE_INFLATION_RATE = 0.04;
+  const INVERTER_REPLACEMENT_YEAR = 12;
+  const INVERTER_REPLACEMENT_RATE = 0.1;
 
-  const lifetimeSavings =
-    netAnnualSavings *
-    SYSTEM_LIFETIME_YEARS *
-    DEGRADATION_FACTOR;
+  let projectedNetSavings = 0;
+
+  for (let year = 1; year <= SYSTEM_LIFETIME_YEARS; year += 1) {
+    const tariffMultiplier =
+      (1 + TARIFF_ESCALATION_RATE) ** (year - 1);
+    const degradationMultiplier =
+      (1 - PANEL_DEGRADATION_RATE) ** (year - 1);
+    const maintenanceMultiplier =
+      (1 + MAINTENANCE_INFLATION_RATE) ** (year - 1);
+
+    const yearlyGrossSavings =
+      grossAnnualSavings *
+      tariffMultiplier *
+      degradationMultiplier;
+
+    let yearlyCost =
+      annualMaintenanceCost *
+      maintenanceMultiplier;
+
+    if (year === INVERTER_REPLACEMENT_YEAR) {
+      yearlyCost += installationCost * INVERTER_REPLACEMENT_RATE;
+    }
+
+    projectedNetSavings += yearlyGrossSavings - yearlyCost;
+  }
 
   const lifetimeProfit =
-    lifetimeSavings - installationCost;
+    projectedNetSavings - installationCost;
 
   return {
     systemSizeKW,
@@ -124,5 +160,8 @@ export function calculateSolarBenefits(
     lifetimeProfit: Math.round(lifetimeProfit),
     feasibilityScore,
     solarProductionPerKWDay: productionPerKW,
+    monthlyUsageKWh: Math.round(monthlyKWh),
+    annualConsumptionKWh: Math.round(monthlyKWh * 12),
+    tariffPerKWh,
   };
 }
